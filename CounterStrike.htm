@@ -28,9 +28,44 @@
       #email a:focus{text-decoration: none; outline:1px solid #fff}
 
       #game{position:fixed;left:0;top:0;right:0;bottom:0}
+
+      .pleasewait{position:fixed;width:64px;height:64px;left:0;right:0;top:0;bottom:0;margin:auto auto;border:0}
+      .lds-spinner{color:#fff;display:inline-block;position:relative;width:64px;height:64px}
+      .lds-spinner div{transform-origin:32px 32px;animation:lds-spinner 1.2s linear infinite}
+      .lds-spinner div:after{content:" ";display:block;position:absolute;top:3px;left:29px;width:5px;height:14px;border-radius:20%;background:#fff}
+      .lds-spinner div:nth-child(1){transform:rotate(0deg);animation-delay:-1.1s}
+      .lds-spinner div:nth-child(2){transform:rotate(30deg);animation-delay:-1s}
+      .lds-spinner div:nth-child(3){transform:rotate(60deg);animation-delay:-.9s}
+      .lds-spinner div:nth-child(4){transform:rotate(90deg);animation-delay:-.8s}
+      .lds-spinner div:nth-child(5){transform:rotate(120deg);animation-delay:-.7s}
+      .lds-spinner div:nth-child(6){transform:rotate(150deg);animation-delay:-.6s}
+      .lds-spinner div:nth-child(7){transform:rotate(180deg);animation-delay:-.5s}
+      .lds-spinner div:nth-child(8){transform:rotate(210deg);animation-delay:-.4s}
+      .lds-spinner div:nth-child(9){transform:rotate(240deg);animation-delay:-.3s}
+      .lds-spinner div:nth-child(10){transform:rotate(270deg);animation-delay:-.2s}
+      .lds-spinner div:nth-child(11){transform:rotate(300deg);animation-delay:-.1s}
+      .lds-spinner div:nth-child(12){transform:rotate(330deg);animation-delay:0s}
+      @keyframes lds-spinner{0%{opacity:1}to{opacity:0}}
     </style>
   </head>
   <body>
+    <!-- under the game: its button covers it, then the game when it shows -->
+    <div class="pleasewait">
+      <div class="lds-spinner">
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+        <div></div>
+      </div>
+    </div>
     <div id="game"></div>
     <div id="container">
       <div id="email"><a href="mailto:info@lrusso.com">info@lrusso.com</a></div>
@@ -38,17 +73,20 @@
     <script src="CounterStrike.js"></script>
     <script>
       var container = document.getElementById("container")
+      var pleaseWait = document.querySelector(".pleasewait")
 
       window.addEventListener("load", function () {
         if (window.top === window.self) {
           container.style.display = "block"
 
           // the game shows a button to pick the zip with the valve and
-          // cstrike folders of the game, then starts
+          // cstrike folders of the game, then starts (the spinner shows while
+          // it loads)
           embedCounterStrike({
             container: "game",
             cbStarted: function cbStarted() {
               container.style.display = "none"
+              pleaseWait.style.display = "none"
             },
           })
         }

@@ -382023,7 +382023,10 @@
     // then the canvas of the game, and a message box for the errors and warnings
     // of the engine (Platform_MessageBox). Once the zip is read (FileReader), it
     // becomes the file system of the engine (Sys_ZipData) and the engine starts
-    // with the command line below (Host_WebStart). The options of config:
+    // with the command line below (Host_WebStart). Until the canvas shows, the
+    // element is transparent: what the page puts under it shows while the zip
+    // loads and the engine starts (CounterStrike.htm: a spinner, which cbStarted
+    // hides). The options of config:
     // - container (required): the id of the element the game goes in;
     // - cbStarted (optional): a function called once, when the first frame of
     //   the game shows;
@@ -382108,7 +382111,6 @@
     var browser_picker = null
     var browser_hint = null
     var browser_input = null
-    var browser_wait = null
     var browser_msgbox = null
     var browser_msgtitle = null
     var browser_msgtext = null
@@ -382197,10 +382199,11 @@
       browser_config = config
       container = globals.document.getElementById(config.container)
 
+      // transparent: the page shows under it that the game is loading, until
+      // the canvas covers it
       browser_wrapper = Browser_Element(
         "div",
-        "position:relative;width:100%;height:100%;overflow:hidden;" +
-          "background-color:#000"
+        "position:relative;width:100%;height:100%;overflow:hidden"
       )
 
       browser_canvas = Browser_Element(
@@ -382239,15 +382242,6 @@
       browser_input.accept = ".zip,application/zip"
       browser_input.addEventListener("change", Browser_OnFile, false)
       browser_wrapper.appendChild(browser_input)
-
-      browser_wait = Browser_Element(
-        "div",
-        "position:absolute;left:0;right:0;top:50%;margin-top:-10px;" +
-          "text-align:center;font-family:Arial,sans-serif;font-size:16px;" +
-          "color:#fff;display:none;pointer-events:none"
-      )
-      browser_wait.textContent = "Loading..."
-      browser_wrapper.appendChild(browser_wait)
 
       Browser_MakeMessageBox()
 
@@ -382315,7 +382309,6 @@
       browser_msgtext.textContent = text
       browser_msgbutton.textContent = fatal ? "Restart" : "OK"
       browser_msgbox.style.display = "block"
-      browser_wait.style.display = "none"
 
       // the cursor must be free to click the button
       IN_WebLock(false)
@@ -382358,7 +382351,6 @@
 
       browser_picker.style.display = "none"
       browser_hint.style.display = "none"
-      browser_wait.style.display = "block"
 
       reader = new FileReader()
       reader.addEventListener("load", Browser_OnFileLoaded, false)
@@ -382390,7 +382382,6 @@
 
       browser_picker.style.display = "none"
       browser_hint.style.display = "none"
-      browser_wait.style.display = "block"
 
       globals.window.setTimeout(Browser_Run, 50)
     }
@@ -382406,7 +382397,6 @@
       }
 
       browser_canvas.style.visibility = "visible"
-      browser_wait.style.display = "none"
 
       if (browser_started) {
         return
@@ -382439,8 +382429,6 @@
       if (!browser_msgbox) {
         return
       }
-
-      browser_wait.style.display = "none"
 
       if (browser_msgbox.style.display !== "none") {
         browser_msgfatal = true
