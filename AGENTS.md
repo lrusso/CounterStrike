@@ -24,6 +24,20 @@ Review (2026-12-22): at the user's request 10 agents compared the port with the 
 
 Speed (2026-12-22): the user reported choppy sound ("very evident on de_aztec"), a slow render, and a one second freeze at the first click on LAN game, and asked for 10 agents to fix them. On de_aztec with 9 bots (Chrome, Mac M4 Pro) it went from 9 to 60 frames a second, from about 17 to about 4 ms of JavaScript a frame, with no gaps in the sound; the first LAN game click went from about 0.5 s to one normal frame (at the user's choice, the list of maps has only the names of the files: C opened and inflated every map to read its title). Nothing the C code computes changed (each agent compared its results with the old code: traces, network messages, pixels, MD5 digests, inflated bytes). See `PORTING.md`, "Speed", and in "Browser" the frame pacing, the sound and the WebGL layer.
 
+Long tasks (2026-12-22): the user saw in Chrome's console, at the start and at the first map, "[Violation] 'setTimeout' handler took 650ms" and three "'requestAnimationFrame' handler took 950ms / 722ms / 51ms". The game was perfect and had to stay so ("the user must notice no difference, unless the loading gets shorter"). The user asked for 10 agents to find how to avoid them; two of them then had a second round.
+
+The work was:
+
+- the start and the map load in several tasks, the same C calls in the same order;
+- the WADs inflated before `Host_Main`, in 25 ms tasks;
+- the files of the map load inflated while the menu shows;
+- a memfs cache of 256 MB, so the WADs are no longer inflated twice;
+- faster inflate, CRC32, MD5, texture averages, studio bounds, BMP, WAV and fonts.
+
+Each agent proved the results identical with base (bytes, digests, glyphs, texture uploads, console, state dumps, packets, screenshots).
+
+Result on de_dust2 (Mac M4 Pro, real GPU): from those 4 messages to 1, "'requestAnimationFrame' handler took 126ms". It is ReGameDLL's `CWorld::Precache`, one call into the game library. The start and the map load take no longer than before. Memory: about 40 MB more of inflated files. See `PORTING.md`, "Browser" (Long tasks), "Files" and "Speed".
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
@@ -50,7 +64,7 @@ Speed (2026-12-22): the user reported choppy sound ("very evident on de_aztec"),
 
 ```
 CounterStrike.htm   the page: zip button, spinner, embedCounterStrike, Ctrl+F (Cmd+F) for full screen
-CounterStrike.js    all the code: 700 sections, one per C/C++ file (~407,000 lines, ~12 MB)
+CounterStrike.js    all the code: 700 sections, one per C/C++ file (~410,000 lines, ~12 MB)
 README.md           the user's
 PORTING.md          how C and C++ are translated, the interfaces, the changes in behaviour
 AGENTS.md           this file
@@ -180,8 +194,9 @@ Asked whether to fix them as in DoomJS (an `// eslint-disable-next-line no-unuse
 
 - Measure with a real GPU (`--use-angle=metal --enable-gpu --ignore-gpu-blocklist`): SwiftShader hides the GPU stalls the user sees and adds others. Count the frames, the time of each `requestAnimationFrame` callback, the intervals between them, and the gaps between the starts of the `AudioBufferSourceNode`s (wrap `requestAnimationFrame` and `AudioBufferSourceNode.prototype.start` in the page).
 - The CPU profiler (`Profiler.start`) blocks the page for about 0.35 s when it starts (the 12 MB script): a false stall and a false gap in the sound. Measure stalls without it; use it only to see where the time goes.
-- "GPU stall due to ReadPixels" in headless Chrome comes from the screenshots of the test (`Page.captureScreenshot`), not from the port.
+- "GPU stall due to ReadPixels" in headless Chrome comes from the test (the screenshots of `Page.captureScreenshot`; `chrome.js` without the real GPU shows a few during the start too, with the code of before as well), not from a change of the port.
 - The scratchpad of the session that made it faster had the measuring scripts (`perf/prof.js`, `perf/P10/prof2.js` with `NOPROF=1`) and each agent's tests (`perf/P*/`); a reboot clears it.
+- Chrome's "[Violation]" messages (a task over 50 ms; an event handler over 150 ms): `Log.enable` and `Log.startViolationsReport` (`config: [{ name: "longTask", threshold: 50 }, ...]`) send them to the DevTools protocol as `Log.entryAdded` with `source` "violation". The session of the long tasks used `viol.js` in its scratchpad (`viol/`): the real page with the real GPU, the zip, Multiplayer > LAN game > de_dust2 > OK, the CTs, 8 s of play; it printed the violations, and with the profiler on (`PROF=1`) every stretch of JS over 50 ms with its functions. Its profile joins tasks that follow each other with no idle time: trust Chrome's messages for what a task is. Measure the messages with the profiler off (`PROF=0`).
 
 ## Known limitations
 

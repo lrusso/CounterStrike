@@ -3020,15 +3020,30 @@
     return q_inflate_slowdecode(h)
   }
 
-  // reverses the len low bits of code
-  function q_inflate_reverse(code, len) {
-    var rev = 0
+  // the bits of each byte in reverse order (for q_inflate_reverse)
+  var q_inflate_rev8 = q_inflate_makerev8()
+
+  function q_inflate_makerev8() {
+    var rev = new Uint8Array(256)
     var i
-    for (i = 0; i < len; i++) {
-      rev = (rev << 1) | (code & 1)
-      code = code >>> 1
+    var j
+
+    for (i = 0; i < 256; i++) {
+      for (j = 0; j < 8; j++) {
+        if (i & (1 << j)) {
+          rev[i] = rev[i] | (128 >>> j)
+        }
+      }
     }
     return rev
+  }
+
+  // reverses the len low bits of code (len <= 16), a byte at a time
+  function q_inflate_reverse(code, len) {
+    return (
+      ((q_inflate_rev8[code & 0xff] << 8) | q_inflate_rev8[(code >>> 8) & 0xff]) >>>
+      (16 - len)
+    )
   }
 
   // makes the code h from the code lengths length[ofs .. ofs + n - 1]
@@ -3049,16 +3064,20 @@
     var subbits
     var sub
     var next
+    var count = h.count
+    var hsymbol = h.symbol
+    var fast = h.fast
+    var entry
 
     // count number of codes of each length
     for (len = 0; len <= Q_INFLATE_MAXBITS; len++) {
-      h.count[len] = 0
+      count[len] = 0
     }
     for (symbol = 0; symbol < n; symbol++) {
-      h.count[length[ofs + symbol]] = h.count[length[ofs + symbol]] + 1
+      count[length[ofs + symbol]] = count[length[ofs + symbol]] + 1
     }
-    Q_fill(h.fast, 0, 0, size)
-    if (h.count[0] === n) {
+    Q_fill(fast, 0, 0, size)
+    if (count[0] === n) {
       // no codes!
       return 0 // complete, but decode() will fail
     }
@@ -3067,7 +3086,7 @@
     left = 1 // one possible code of zero length
     for (len = 1; len <= Q_INFLATE_MAXBITS; len++) {
       left = left << 1 // one more bit, double codes left
-      left = left - h.count[len] // deduct count from possible codes
+      left = left - count[len] // deduct count from possible codes
       if (left < 0) {
         return left // over-subscribed--return negative
       }
@@ -3076,15 +3095,16 @@
     // generate offsets into symbol table for each length for sorting
     offs[1] = 0
     for (len = 1; len < Q_INFLATE_MAXBITS; len++) {
-      offs[len + 1] = offs[len] + h.count[len]
+      offs[len + 1] = offs[len] + count[len]
     }
 
     // put symbols in table sorted by length, by symbol order within each
     // length
     for (symbol = 0; symbol < n; symbol++) {
-      if (length[ofs + symbol] !== 0) {
-        h.symbol[offs[length[ofs + symbol]]] = symbol
-        offs[length[ofs + symbol]] = offs[length[ofs + symbol]] + 1
+      len = length[ofs + symbol]
+      if (len !== 0) {
+        hsymbol[offs[len]] = symbol
+        offs[len] = offs[len] + 1
       }
     }
 
@@ -3094,7 +3114,7 @@
     // Q_INFLATE_FASTBITS go in second tables of subbits bits, one for each
     // value of their first Q_INFLATE_FASTBITS bits.
     maxlen = Q_INFLATE_MAXBITS
-    while (maxlen > Q_INFLATE_FASTBITS && h.count[maxlen] === 0) {
+    while (maxlen > Q_INFLATE_FASTBITS && count[maxlen] === 0) {
       maxlen = maxlen - 1
     }
     subbits = maxlen - Q_INFLATE_FASTBITS
@@ -3102,26 +3122,27 @@
     code = 0
     index = 0
     for (len = 1; len <= maxlen; len++) {
-      for (i = 0; i < h.count[len]; i++) {
+      for (i = 0; i < count[len]; i++) {
         rev = q_inflate_reverse(code, len)
+        entry = (len << 16) | hsymbol[index]
         if (len <= Q_INFLATE_FASTBITS) {
           for (j = rev; j < size; j = j + (1 << len)) {
-            h.fast[j] = (len << 16) | h.symbol[index]
+            fast[j] = entry
           }
         } else {
-          if (h.fast[rev & (size - 1)] === 0) {
+          if (fast[rev & (size - 1)] === 0) {
             // the first code that starts with these bits: a new second table
-            Q_fill(h.fast, 0, next, next + (1 << subbits))
-            h.fast[rev & (size - 1)] = Q_INFLATE_LINK | (subbits << 16) | next
+            Q_fill(fast, 0, next, next + (1 << subbits))
+            fast[rev & (size - 1)] = Q_INFLATE_LINK | (subbits << 16) | next
             next = next + (1 << subbits)
           }
-          sub = h.fast[rev & (size - 1)] & 0xffff
+          sub = fast[rev & (size - 1)] & 0xffff
           for (
             j = rev >>> Q_INFLATE_FASTBITS;
             j < 1 << subbits;
             j = j + (1 << (len - Q_INFLATE_FASTBITS))
           ) {
-            h.fast[sub + j] = (len << 16) | h.symbol[index]
+            fast[sub + j] = entry
           }
         }
         index = index + 1
@@ -3162,54 +3183,73 @@
   // Returns false before a symbol that it leaves to q_inflate_codes (an
   // invalid code or distance: the state is then the one before the symbol),
   // or when the input or the output gets near its end.
+  //
+  // Made 1.35 times faster again in Chrome (the 5202 deflated files of
+  // valve.zip, 500 MB; the same bytes):
+  // - after a fill, all the 32 bits of the bit buffer are bits of the input,
+  //   so after a code (15 bits at most) the table entry of the next one is
+  //   read before the next fill, and the two run side by side;
+  // - a literal after a literal is done without the checks of the loop;
+  // - the matches are copied 4 bytes at a time when the distance is 4 or
+  //   more, and a distance of 1 is a fill with the last byte;
+  // - the state is made of 32-bit integers (| 0) when it is read: Chrome then
+  //   keeps the numbers in registers (without it the loop is 1.6 times
+  //   slower);
+  // - the state is not saved before each symbol: to go back, the bits used by
+  //   the symbol are counted back from pos.
   function q_inflate_fast(lencode, distcode) {
     var src = q_inflate_src
     var view = new DataView(src.buffer, src.byteOffset, src.byteLength)
-    var pos = q_inflate_pos
-    var last = q_inflate_end - Q_INFLATE_FASTIN
-    var bitbuf = q_inflate_bitbuf
-    var bitcnt = q_inflate_bitcnt
+    var pos = q_inflate_pos | 0
+    var last = (q_inflate_end - Q_INFLATE_FASTIN) | 0
+    var bitbuf = q_inflate_bitbuf | 0
+    var bitcnt = q_inflate_bitcnt | 0
     var dst = q_inflate_dst
-    var start = q_inflate_start
-    var out = q_inflate_out
-    var outlast = q_inflate_outend - Q_INFLATE_FASTOUT
+    var dview = null
+    var start = q_inflate_start | 0
+    var out = q_inflate_out | 0
+    var outlast = (q_inflate_outend - Q_INFLATE_FASTOUT) | 0
     var lenfast = lencode.fast
     var distfast = distcode.fast
     var lenop = q_inflate_lenop
     var distop = q_inflate_distop
-    var fastmask = (1 << Q_INFLATE_FASTBITS) - 1
+    var fastbits = Q_INFLATE_FASTBITS | 0
+    var fastmask = (1 << fastbits) - 1
+    var link = Q_INFLATE_LINK | 0
     var done = false
     var back = false
-    var pos0 = pos
-    var bitbuf0 = bitbuf
-    var bitcnt0 = bitcnt
-    var entry
+    var used = 0 // bits of the symbol used, for back
+    var entry = 0
     var symbol
     var len
     var dist
     var extra
     var from
+    var fill
     var i
 
-    while (pos <= last && out <= outlast) {
-      pos0 = pos
-      bitbuf0 = bitbuf
-      bitcnt0 = bitcnt
+    // the copies by 4 bytes only in a byte array
+    if (dst.BYTES_PER_ELEMENT === 1) {
+      dview = new DataView(dst.buffer, dst.byteOffset, dst.byteLength)
+    }
 
-      // fill the bit buffer to 24 bits at least: a code (15 bits) and its
-      // extra bits (5 bits for a length)
+    if (pos <= last && out <= outlast) {
       bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
       pos = pos + ((31 - bitcnt) >> 3)
       bitcnt = bitcnt | 24
       entry = lenfast[bitbuf & fastmask]
-      if (entry >= Q_INFLATE_LINK) {
+    }
+    while (pos <= last && out <= outlast) {
+      // entry is the table entry of the next bits, read after the last fill
+      if (entry >= link) {
         entry =
           lenfast[
             (entry & 0xffff) +
-              ((bitbuf >>> Q_INFLATE_FASTBITS) & ((1 << ((entry >>> 16) & 15)) - 1))
+              ((bitbuf >>> fastbits) & ((1 << ((entry >>> 16) & 15)) - 1))
           ]
       }
       if (entry === 0) {
+        used = 0
         back = true
         break
       }
@@ -3217,9 +3257,26 @@
       bitcnt = bitcnt - (entry >>> 16)
       symbol = entry & 0xffff
       if (symbol < 256) {
-        // literal: symbol is the byte
+        // literal: symbol is the byte (the entry of the next code first, then
+        // the fill)
+        entry = lenfast[bitbuf & fastmask]
+        bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
+        pos = pos + ((31 - bitcnt) >> 3)
+        bitcnt = bitcnt | 24
         dst[out] = symbol
         out = out + 1
+        if ((entry & 0xff00) === 0 && entry !== 0) {
+          // another literal, without the checks of the loop
+          bitbuf = bitbuf >>> (entry >>> 16)
+          bitcnt = bitcnt - (entry >>> 16)
+          symbol = entry & 0xff
+          entry = lenfast[bitbuf & fastmask]
+          bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
+          pos = pos + ((31 - bitcnt) >> 3)
+          bitcnt = bitcnt | 24
+          dst[out] = symbol
+          out = out + 1
+        }
         continue
       }
       if (symbol === 256) {
@@ -3230,25 +3287,28 @@
       // length
       symbol = symbol - 257
       if (symbol >= 29) {
+        used = entry >>> 16
         back = true
         break
       }
+      // fill for the extra bits (5 at most) and the distance code (15)
+      bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
+      pos = pos + ((31 - bitcnt) >> 3)
+      bitcnt = bitcnt | 24
       len = lenop[symbol]
       extra = len >>> 16
+      used = (entry >>> 16) + extra
       len = (len & 0xffff) + (bitbuf & ((1 << extra) - 1))
       bitbuf = bitbuf >>> extra
       bitcnt = bitcnt - extra
 
       // distance: 15 bits of code, then up to 13 extra bits
-      bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
-      pos = pos + ((31 - bitcnt) >> 3)
-      bitcnt = bitcnt | 24
       entry = distfast[bitbuf & fastmask]
-      if (entry >= Q_INFLATE_LINK) {
+      if (entry >= link) {
         entry =
           distfast[
             (entry & 0xffff) +
-              ((bitbuf >>> Q_INFLATE_FASTBITS) & ((1 << ((entry >>> 16) & 15)) - 1))
+              ((bitbuf >>> fastbits) & ((1 << ((entry >>> 16) & 15)) - 1))
           ]
       }
       if (entry === 0 || (entry & 0xffff) >= 30) {
@@ -3259,34 +3319,61 @@
       bitcnt = bitcnt - (entry >>> 16)
       dist = distop[entry & 0xffff]
       extra = dist >>> 16
-      if (extra > bitcnt) {
-        bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
-        pos = pos + ((31 - bitcnt) >> 3)
-        bitcnt = bitcnt | 24
-      }
+      // fill for the extra bits (13 at most)
+      bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
+      pos = pos + ((31 - bitcnt) >> 3)
+      bitcnt = bitcnt | 24
       dist = (dist & 0xffff) + (bitbuf & ((1 << extra) - 1))
       bitbuf = bitbuf >>> extra
       bitcnt = bitcnt - extra
       if (dist > out - start) {
+        used = used + (entry >>> 16) + extra
         back = true
         break
       }
+      // fill, and the table entry of the next code (read during the copy)
+      bitbuf = bitbuf | (view.getInt32(pos, true) << bitcnt)
+      pos = pos + ((31 - bitcnt) >> 3)
+      bitcnt = bitcnt | 24
+      entry = lenfast[bitbuf & fastmask]
 
       // copy length bytes from distance bytes back (3 at least)
       from = out - dist
-      dst[out] = dst[from]
-      dst[out + 1] = dst[from + 1]
-      dst[out + 2] = dst[from + 2]
-      for (i = 3; i < len; i++) {
-        dst[out + i] = dst[from + i]
+      if (dview !== null && dist >= 4 && len >= 4) {
+        // 4 bytes at a time: the 4 bytes read are already written, as the
+        // distance is 4 or more; the last 4 end at the end
+        for (i = 0; i < len - 4; i = i + 4) {
+          dview.setInt32(out + i, dview.getInt32(from + i, true), true)
+        }
+        dview.setInt32(out + len - 4, dview.getInt32(from + len - 4, true), true)
+      } else if (dview !== null && dist === 1 && len >= 4) {
+        // the last byte, repeated
+        fill = dst[from]
+        fill = fill | (fill << 8)
+        fill = fill | (fill << 16)
+        for (i = 0; i < len - 4; i = i + 4) {
+          dview.setInt32(out + i, fill, true)
+        }
+        dview.setInt32(out + len - 4, fill, true)
+      } else {
+        dst[out] = dst[from]
+        dst[out + 1] = dst[from + 1]
+        dst[out + 2] = dst[from + 2]
+        for (i = 3; i < len; i++) {
+          dst[out + i] = dst[from + i]
+        }
       }
       out = out + len
     }
 
     if (back) {
-      pos = pos0
-      bitbuf = bitbuf0
-      bitcnt = bitcnt0
+      // back to the first bit of the symbol, used + bitcnt bits before pos
+      used = used + bitcnt
+      pos = pos - ((used + 7) >> 3)
+      used = ((used + 7) & ~7) - used // the bits of src[pos] before it
+      bitbuf = src[pos] >>> used
+      bitcnt = 8 - used
+      pos = pos + 1
     }
     q_inflate_pos = pos
     q_inflate_bitbuf = bitbuf & ((1 << bitcnt) - 1) // zeros above bitcnt
@@ -3847,6 +3934,129 @@
     return count
   }
 
+  // JS only: the inflate in steps, for the files of the zip that the
+  // filesystem inflates in advance a few blocks at a time (memfs.js), so that
+  // no task of the page runs long.
+  //
+  // Q_InflateBegin(src, srcofs, srclen, dst, dstofs, dstlen): the state of an
+  // inflate with the arguments of Q_Inflate. Nothing is decoded yet.
+  //
+  // Q_InflateStep(state, count): decodes whole blocks until count more bytes
+  // were written at least, or the stream ended. Returns Q_INFLATE_OK (not
+  // finished), Q_INFLATE_STREAM_END (finished: state.out is the number of
+  // bytes written, what Q_Inflate returns) or Q_INFLATE_DATA_ERROR (where
+  // Q_Inflate returns -1: bad data, or the input or the output space ends
+  // before the end of the stream). The decoder stops only between two
+  // blocks, before the codes of the next block are read, so all it needs
+  // later is the bit buffer and the positions of the input and the output
+  // (a back reference reaches into dst, which holds all that was written).
+  // Other inflates may run between two steps. The bytes are those of
+  // Q_Inflate.
+  function q_inflate_state_t() {
+    this.src = null
+    this.pos = 0
+    this.end = 0
+    this.bitbuf = 0
+    this.bitcnt = 0
+    this.pad = 0
+    this.dst = null
+    this.start = 0
+    this.next = 0 // where the next byte goes in dst
+    this.outend = 0
+    this.status = Q_INFLATE_OK
+    this.out = 0 // the number of bytes written
+  }
+
+  function Q_InflateBegin(src, srcofs, srclen, dst, dstofs, dstlen) {
+    var state = new q_inflate_state_t()
+
+    if (srcofs + srclen > src.length) {
+      srclen = src.length - srcofs
+    }
+    if (dstofs + dstlen > dst.length) {
+      dstlen = dst.length - dstofs
+    }
+    if (srclen < 0 || dstlen < 0) {
+      state.status = Q_INFLATE_DATA_ERROR
+      return state
+    }
+
+    state.src = src
+    state.pos = srcofs
+    state.end = srcofs + srclen
+    state.dst = dst
+    state.start = dstofs
+    state.next = dstofs
+    state.outend = dstofs + dstlen
+    return state
+  }
+
+  function Q_InflateStep(state, count) {
+    var goal = state.next + count
+    var last = 0
+    var type
+
+    if (state.status !== Q_INFLATE_OK) {
+      return state.status
+    }
+
+    if (q_inflate_lencode === null) {
+      q_inflate_init()
+    }
+
+    q_inflate_src = state.src
+    q_inflate_pos = state.pos
+    q_inflate_end = state.end
+    q_inflate_bitbuf = state.bitbuf
+    q_inflate_bitcnt = state.bitcnt
+    q_inflate_pad = state.pad
+    q_inflate_dst = state.dst
+    q_inflate_start = state.start
+    q_inflate_out = state.next
+    q_inflate_outend = state.outend
+
+    try {
+      // the blocks, as in q_inflate_run, until the last one or the goal
+      do {
+        last = q_inflate_bits(1) // one if last block
+        type = q_inflate_bits(2) // block type 0..3
+        if (type === 0) {
+          q_inflate_stored()
+        } else if (type === 1) {
+          q_inflate_codes(q_inflate_fixedlen, q_inflate_fixeddist)
+        } else if (type === 2) {
+          q_inflate_dynamic()
+        } else {
+          throw q_inflate_error // type == 3, invalid
+        }
+      } while (!last && q_inflate_out < goal)
+      if (last) {
+        q_inflate_checkpad()
+        state.status = Q_INFLATE_STREAM_END
+      }
+    } catch (e) {
+      if (e !== q_inflate_error && e !== q_inflate_short && e !== q_inflate_full) {
+        throw e
+      }
+      state.status = Q_INFLATE_DATA_ERROR // Q_Inflate gives -1
+    }
+
+    state.pos = q_inflate_pos
+    state.bitbuf = q_inflate_bitbuf
+    state.bitcnt = q_inflate_bitcnt
+    state.pad = q_inflate_pad
+    state.next = q_inflate_out
+    state.out = q_inflate_out - state.start
+
+    // let the buffers go
+    q_inflate_src = null
+    q_inflate_dst = null
+    if (state.status !== Q_INFLATE_OK) {
+      state.src = null
+    }
+    return state.status
+  }
+
   //### shared/public/build.js ##################################################
   /*
   build.c - returns a engine build number
@@ -4129,6 +4339,31 @@
     0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d,
   ])
 
+  // JS only: the tables of CRC32_ProcessBuffer, 8 of NUM_BYTES each (8 KB).
+  // The first is crc32table; the value at k * NUM_BYTES + n is the CRC
+  // register after the byte n and k zero bytes. So the 8 steps of C over 8
+  // bytes, each one waiting for the table read of the one before, are 8 reads
+  // at once ("slicing by 8"): the same CRC, 3 times faster.
+  function q_crcslices() {
+    var t = new Uint32Array(8 * NUM_BYTES)
+    var ulCrc
+    var i
+    var k
+
+    for (i = 0; i < NUM_BYTES; i++) {
+      t[i] = crc32table[i]
+    }
+    for (k = 1; k < 8; k++) {
+      for (i = 0; i < NUM_BYTES; i++) {
+        ulCrc = t[(k - 1) * NUM_BYTES + i]
+        t[k * NUM_BYTES + i] = t[ulCrc & 0xff] ^ (ulCrc >>> 8)
+      }
+    }
+    return t
+  }
+
+  var crc32slices = q_crcslices()
+
   // JS only: the bytes of a buffer given as a byte string or an Array (see
   // the top of the file), or null, as a Uint8Array of n bytes.
   function q_crcbytes(buf, n) {
@@ -4164,40 +4399,46 @@
     var ulCrc = pulCRC[0]
     var pb = pBuffer
     var i = 0 // JS: the position of C's pb in pBuffer
+    var tmp
+    var t = crc32slices
 
     if (!pb || typeof pb === "string" || typeof pb.subarray !== "function") {
       pb = q_crcbytes(pb, nBuffer)
     }
 
-    // JS: 8 is sizeof( uint64_t ), 4 sizeof( uint32_t )
+    // JS: 8 is sizeof( uint64_t ), 4 sizeof( uint32_t ). The 8 table steps
+    // of a uint64_t (4 after each word) and the 4 of a uint32_t are one step
+    // with the tables of crc32slices.
     while (nBuffer >= 8) {
       ulCrc = ulCrc ^ q_crcword(pb, i)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = ulCrc ^ q_crcword(pb, i + 4)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
+      tmp = q_crcword(pb, i + 4)
+      ulCrc =
+        t[0x700 + (ulCrc & 0xff)] ^
+        t[0x600 + ((ulCrc >>> 8) & 0xff)] ^
+        t[0x500 + ((ulCrc >>> 16) & 0xff)] ^
+        t[0x400 + (ulCrc >>> 24)] ^
+        t[0x300 + (tmp & 0xff)] ^
+        t[0x200 + ((tmp >>> 8) & 0xff)] ^
+        t[0x100 + ((tmp >>> 16) & 0xff)] ^
+        t[tmp >>> 24]
       nBuffer = nBuffer - 8
       i = i + 8
     }
 
     if (nBuffer & 4) {
       ulCrc = ulCrc ^ q_crcword(pb, i)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
-      ulCrc = crc32table[ulCrc & 0xff] ^ (ulCrc >>> 8)
+      ulCrc =
+        t[0x300 + (ulCrc & 0xff)] ^
+        t[0x200 + ((ulCrc >>> 8) & 0xff)] ^
+        t[0x100 + ((ulCrc >>> 16) & 0xff)] ^
+        t[ulCrc >>> 24]
       nBuffer = nBuffer - 4
       i = i + 4
     }
 
     while (nBuffer > 0) {
       nBuffer = nBuffer - 1
-      ulCrc = crc32table[(ulCrc ^ pb[i]) & 0xff] ^ (ulCrc >>> 8)
+      ulCrc = t[(ulCrc ^ pb[i]) & 0xff] ^ (ulCrc >>> 8)
       i = i + 1
     }
 
@@ -4279,6 +4520,7 @@
     var t = ctx.bits[0]
     var p
     var b = 0 // JS: the position of C's buf in buf
+    var n
 
     if (!buf || typeof buf === "string" || typeof buf.subarray !== "function") {
       buf = q_crcbytes(buf, len)
@@ -4310,6 +4552,21 @@
     }
 
     // process data in 64-byte chunks
+    // JS: q_md5chunks does the memcpy, MD5SwapBlock and MD5Transform of all
+    // the chunks at once (see there), and the last one is left in in, as C
+    // does. The loop of C does the chunks past the end of a buf shorter than
+    // len (C would read past its end) as before: with the bytes buf has.
+    n = len - (len & 63)
+    if (b + n > buf.length) {
+      n = buf.length - b - ((buf.length - b) & 63)
+    }
+    if (n > 0) {
+      q_md5chunks(ctx.buf, buf, b, n)
+      ctx.inbytes.set(buf.subarray(b + n - 64, b + n), 0)
+      MD5SwapBlock(ctx.in, 16)
+      b = b + n
+      len = len - n
+    }
     while (len >= 64) {
       ctx.inbytes.set(buf.subarray(b, b + 64), 0)
       MD5SwapBlock(ctx.in, 16)
@@ -4383,7 +4640,7 @@
   //   #define F3( x, y, z ) ( x ^ y ^ z )
   //   #define F4( x, y, z ) ( y ^ ( x | ~z ))
   //   #define MD5STEP( f, w, x, y, z, data, s ) ( w += f( x, y, z ) + data,  w = w << s|w >> (32 - s), w += x )
-  // JS: MD5Transform has them expanded, as the C preprocessor does: as
+  // JS: q_md5chunks has them expanded, as the C preprocessor does: as
   // functions (MD5STEP taking F1..F4 as an argument), the calls were not
   // inlined and MD5 ran at 8 MB/s; hashing the files of the consistency list
   // (SV_TransferConsistencyInfo) took 0.8 s on each map load.
@@ -4397,149 +4654,223 @@
   the data and converts bytes into longwords for this routine.
   =================
   */
-  // JS: input is C's in (a reserved word)
+  // JS: input is C's in (a reserved word). The steps of C are in
+  // q_md5chunks: MD5Transform gives it the 16 words of in as their 64 little
+  // endian bytes.
   function MD5Transform(buf, input) {
-    var a = buf[0]
-    var b = buf[1]
-    var c = buf[2]
-    var d = buf[3]
+    var i
 
-    a = (a + (d ^ (b & (c ^ d))) + (input[0] + 0xd76aa478)) | 0
-    a = (((a << 7) | (a >>> 25)) + b) | 0
-    d = (d + (c ^ (a & (b ^ c))) + (input[1] + 0xe8c7b756)) | 0
-    d = (((d << 12) | (d >>> 20)) + a) | 0
-    c = (c + (b ^ (d & (a ^ b))) + (input[2] + 0x242070db)) | 0
-    c = (((c << 17) | (c >>> 15)) + d) | 0
-    b = (b + (a ^ (c & (d ^ a))) + (input[3] + 0xc1bdceee)) | 0
-    b = (((b << 22) | (b >>> 10)) + c) | 0
-    a = (a + (d ^ (b & (c ^ d))) + (input[4] + 0xf57c0faf)) | 0
-    a = (((a << 7) | (a >>> 25)) + b) | 0
-    d = (d + (c ^ (a & (b ^ c))) + (input[5] + 0x4787c62a)) | 0
-    d = (((d << 12) | (d >>> 20)) + a) | 0
-    c = (c + (b ^ (d & (a ^ b))) + (input[6] + 0xa8304613)) | 0
-    c = (((c << 17) | (c >>> 15)) + d) | 0
-    b = (b + (a ^ (c & (d ^ a))) + (input[7] + 0xfd469501)) | 0
-    b = (((b << 22) | (b >>> 10)) + c) | 0
-    a = (a + (d ^ (b & (c ^ d))) + (input[8] + 0x698098d8)) | 0
-    a = (((a << 7) | (a >>> 25)) + b) | 0
-    d = (d + (c ^ (a & (b ^ c))) + (input[9] + 0x8b44f7af)) | 0
-    d = (((d << 12) | (d >>> 20)) + a) | 0
-    c = (c + (b ^ (d & (a ^ b))) + (input[10] + 0xffff5bb1)) | 0
-    c = (((c << 17) | (c >>> 15)) + d) | 0
-    b = (b + (a ^ (c & (d ^ a))) + (input[11] + 0x895cd7be)) | 0
-    b = (((b << 22) | (b >>> 10)) + c) | 0
-    a = (a + (d ^ (b & (c ^ d))) + (input[12] + 0x6b901122)) | 0
-    a = (((a << 7) | (a >>> 25)) + b) | 0
-    d = (d + (c ^ (a & (b ^ c))) + (input[13] + 0xfd987193)) | 0
-    d = (((d << 12) | (d >>> 20)) + a) | 0
-    c = (c + (b ^ (d & (a ^ b))) + (input[14] + 0xa679438e)) | 0
-    c = (((c << 17) | (c >>> 15)) + d) | 0
-    b = (b + (a ^ (c & (d ^ a))) + (input[15] + 0x49b40821)) | 0
-    b = (((b << 22) | (b >>> 10)) + c) | 0
+    for (i = 0; i < 16; i++) {
+      q_md5bytes[i * 4] = input[i] & 0xff
+      q_md5bytes[i * 4 + 1] = (input[i] >>> 8) & 0xff
+      q_md5bytes[i * 4 + 2] = (input[i] >>> 16) & 0xff
+      q_md5bytes[i * 4 + 3] = (input[i] >>> 24) & 0xff
+    }
+    q_md5chunks(buf, q_md5bytes, 0, 64)
+  }
 
-    a = (a + (c ^ (d & (b ^ c))) + (input[1] + 0xf61e2562)) | 0
-    a = (((a << 5) | (a >>> 27)) + b) | 0
-    d = (d + (b ^ (c & (a ^ b))) + (input[6] + 0xc040b340)) | 0
-    d = (((d << 9) | (d >>> 23)) + a) | 0
-    c = (c + (a ^ (b & (d ^ a))) + (input[11] + 0x265e5a51)) | 0
-    c = (((c << 14) | (c >>> 18)) + d) | 0
-    b = (b + (d ^ (a & (c ^ d))) + (input[0] + 0xe9b6c7aa)) | 0
-    b = (((b << 20) | (b >>> 12)) + c) | 0
-    a = (a + (c ^ (d & (b ^ c))) + (input[5] + 0xd62f105d)) | 0
-    a = (((a << 5) | (a >>> 27)) + b) | 0
-    d = (d + (b ^ (c & (a ^ b))) + (input[10] + 0x02441453)) | 0
-    d = (((d << 9) | (d >>> 23)) + a) | 0
-    c = (c + (a ^ (b & (d ^ a))) + (input[15] + 0xd8a1e681)) | 0
-    c = (((c << 14) | (c >>> 18)) + d) | 0
-    b = (b + (d ^ (a & (c ^ d))) + (input[4] + 0xe7d3fbc8)) | 0
-    b = (((b << 20) | (b >>> 12)) + c) | 0
-    a = (a + (c ^ (d & (b ^ c))) + (input[9] + 0x21e1cde6)) | 0
-    a = (((a << 5) | (a >>> 27)) + b) | 0
-    d = (d + (b ^ (c & (a ^ b))) + (input[14] + 0xc33707d6)) | 0
-    d = (((d << 9) | (d >>> 23)) + a) | 0
-    c = (c + (a ^ (b & (d ^ a))) + (input[3] + 0xf4d50d87)) | 0
-    c = (((c << 14) | (c >>> 18)) + d) | 0
-    b = (b + (d ^ (a & (c ^ d))) + (input[8] + 0x455a14ed)) | 0
-    b = (((b << 20) | (b >>> 12)) + c) | 0
-    a = (a + (c ^ (d & (b ^ c))) + (input[13] + 0xa9e3e905)) | 0
-    a = (((a << 5) | (a >>> 27)) + b) | 0
-    d = (d + (b ^ (c & (a ^ b))) + (input[2] + 0xfcefa3f8)) | 0
-    d = (((d << 9) | (d >>> 23)) + a) | 0
-    c = (c + (a ^ (b & (d ^ a))) + (input[7] + 0x676f02d9)) | 0
-    c = (((c << 14) | (c >>> 18)) + d) | 0
-    b = (b + (d ^ (a & (c ^ d))) + (input[12] + 0x8d2a4c8a)) | 0
-    b = (((b << 20) | (b >>> 12)) + c) | 0
+  var q_md5bytes = new Uint8Array(64) // JS only: in, for q_md5chunks
 
-    a = (a + (b ^ c ^ d) + (input[5] + 0xfffa3942)) | 0
-    a = (((a << 4) | (a >>> 28)) + b) | 0
-    d = (d + (a ^ b ^ c) + (input[8] + 0x8771f681)) | 0
-    d = (((d << 11) | (d >>> 21)) + a) | 0
-    c = (c + (d ^ a ^ b) + (input[11] + 0x6d9d6122)) | 0
-    c = (((c << 16) | (c >>> 16)) + d) | 0
-    b = (b + (c ^ d ^ a) + (input[14] + 0xfde5380c)) | 0
-    b = (((b << 23) | (b >>> 9)) + c) | 0
-    a = (a + (b ^ c ^ d) + (input[1] + 0xa4beea44)) | 0
-    a = (((a << 4) | (a >>> 28)) + b) | 0
-    d = (d + (a ^ b ^ c) + (input[4] + 0x4bdecfa9)) | 0
-    d = (((d << 11) | (d >>> 21)) + a) | 0
-    c = (c + (d ^ a ^ b) + (input[7] + 0xf6bb4b60)) | 0
-    c = (((c << 16) | (c >>> 16)) + d) | 0
-    b = (b + (c ^ d ^ a) + (input[10] + 0xbebfbc70)) | 0
-    b = (((b << 23) | (b >>> 9)) + c) | 0
-    a = (a + (b ^ c ^ d) + (input[13] + 0x289b7ec6)) | 0
-    a = (((a << 4) | (a >>> 28)) + b) | 0
-    d = (d + (a ^ b ^ c) + (input[0] + 0xeaa127fa)) | 0
-    d = (((d << 11) | (d >>> 21)) + a) | 0
-    c = (c + (d ^ a ^ b) + (input[3] + 0xd4ef3085)) | 0
-    c = (((c << 16) | (c >>> 16)) + d) | 0
-    b = (b + (c ^ d ^ a) + (input[6] + 0x04881d05)) | 0
-    b = (((b << 23) | (b >>> 9)) + c) | 0
-    a = (a + (b ^ c ^ d) + (input[9] + 0xd9d4d039)) | 0
-    a = (((a << 4) | (a >>> 28)) + b) | 0
-    d = (d + (a ^ b ^ c) + (input[12] + 0xe6db99e5)) | 0
-    d = (((d << 11) | (d >>> 21)) + a) | 0
-    c = (c + (d ^ a ^ b) + (input[15] + 0x1fa27cf8)) | 0
-    c = (((c << 16) | (c >>> 16)) + d) | 0
-    b = (b + (c ^ d ^ a) + (input[2] + 0xc4ac5665)) | 0
-    b = (((b << 23) | (b >>> 9)) + c) | 0
+  // JS only: MD5Transform of each chunk of 64 bytes of data from ofs, len
+  // bytes in all (a multiple of 64). The words of a chunk are the little
+  // endian words of its bytes (the memcpy and MD5SwapBlock of MD5Update), and
+  // the state stays in locals from a chunk to the next. MD5Update gives it
+  // all its chunks at once, with no call and no subarray for each: MD5 runs
+  // 30 % faster, and 2.5 times faster before V8 has optimized it (V8
+  // optimizes a loop while it runs, a function only between calls), as on a
+  // map load.
+  function q_md5chunks(buf, data, ofs, len) {
+    var a = buf[0] | 0
+    var b = buf[1] | 0
+    var c = buf[2] | 0
+    var d = buf[3] | 0
+    var aa
+    var bb
+    var cc
+    var dd
+    var x0
+    var x1
+    var x2
+    var x3
+    var x4
+    var x5
+    var x6
+    var x7
+    var x8
+    var x9
+    var x10
+    var x11
+    var x12
+    var x13
+    var x14
+    var x15
 
-    a = (a + (c ^ (b | ~d)) + (input[0] + 0xf4292244)) | 0
-    a = (((a << 6) | (a >>> 26)) + b) | 0
-    d = (d + (b ^ (a | ~c)) + (input[7] + 0x432aff97)) | 0
-    d = (((d << 10) | (d >>> 22)) + a) | 0
-    c = (c + (a ^ (d | ~b)) + (input[14] + 0xab9423a7)) | 0
-    c = (((c << 15) | (c >>> 17)) + d) | 0
-    b = (b + (d ^ (c | ~a)) + (input[5] + 0xfc93a039)) | 0
-    b = (((b << 21) | (b >>> 11)) + c) | 0
-    a = (a + (c ^ (b | ~d)) + (input[12] + 0x655b59c3)) | 0
-    a = (((a << 6) | (a >>> 26)) + b) | 0
-    d = (d + (b ^ (a | ~c)) + (input[3] + 0x8f0ccc92)) | 0
-    d = (((d << 10) | (d >>> 22)) + a) | 0
-    c = (c + (a ^ (d | ~b)) + (input[10] + 0xffeff47d)) | 0
-    c = (((c << 15) | (c >>> 17)) + d) | 0
-    b = (b + (d ^ (c | ~a)) + (input[1] + 0x85845dd1)) | 0
-    b = (((b << 21) | (b >>> 11)) + c) | 0
-    a = (a + (c ^ (b | ~d)) + (input[8] + 0x6fa87e4f)) | 0
-    a = (((a << 6) | (a >>> 26)) + b) | 0
-    d = (d + (b ^ (a | ~c)) + (input[15] + 0xfe2ce6e0)) | 0
-    d = (((d << 10) | (d >>> 22)) + a) | 0
-    c = (c + (a ^ (d | ~b)) + (input[6] + 0xa3014314)) | 0
-    c = (((c << 15) | (c >>> 17)) + d) | 0
-    b = (b + (d ^ (c | ~a)) + (input[13] + 0x4e0811a1)) | 0
-    b = (((b << 21) | (b >>> 11)) + c) | 0
-    a = (a + (c ^ (b | ~d)) + (input[4] + 0xf7537e82)) | 0
-    a = (((a << 6) | (a >>> 26)) + b) | 0
-    d = (d + (b ^ (a | ~c)) + (input[11] + 0xbd3af235)) | 0
-    d = (((d << 10) | (d >>> 22)) + a) | 0
-    c = (c + (a ^ (d | ~b)) + (input[2] + 0x2ad7d2bb)) | 0
-    c = (((c << 15) | (c >>> 17)) + d) | 0
-    b = (b + (d ^ (c | ~a)) + (input[9] + 0xeb86d391)) | 0
-    b = (((b << 21) | (b >>> 11)) + c) | 0
+    while (len >= 64) {
+      aa = a
+      bb = b
+      cc = c
+      dd = d
+      x0 = q_crcword(data, ofs)
+      x1 = q_crcword(data, ofs + 4)
+      x2 = q_crcword(data, ofs + 8)
+      x3 = q_crcword(data, ofs + 12)
+      x4 = q_crcword(data, ofs + 16)
+      x5 = q_crcword(data, ofs + 20)
+      x6 = q_crcword(data, ofs + 24)
+      x7 = q_crcword(data, ofs + 28)
+      x8 = q_crcword(data, ofs + 32)
+      x9 = q_crcword(data, ofs + 36)
+      x10 = q_crcword(data, ofs + 40)
+      x11 = q_crcword(data, ofs + 44)
+      x12 = q_crcword(data, ofs + 48)
+      x13 = q_crcword(data, ofs + 52)
+      x14 = q_crcword(data, ofs + 56)
+      x15 = q_crcword(data, ofs + 60)
 
-    buf[0] = (buf[0] + a) >>> 0
-    buf[1] = (buf[1] + b) >>> 0
-    buf[2] = (buf[2] + c) >>> 0
-    buf[3] = (buf[3] + d) >>> 0
+      a = (a + (d ^ (b & (c ^ d))) + (x0 + 0xd76aa478)) | 0
+      a = (((a << 7) | (a >>> 25)) + b) | 0
+      d = (d + (c ^ (a & (b ^ c))) + (x1 + 0xe8c7b756)) | 0
+      d = (((d << 12) | (d >>> 20)) + a) | 0
+      c = (c + (b ^ (d & (a ^ b))) + (x2 + 0x242070db)) | 0
+      c = (((c << 17) | (c >>> 15)) + d) | 0
+      b = (b + (a ^ (c & (d ^ a))) + (x3 + 0xc1bdceee)) | 0
+      b = (((b << 22) | (b >>> 10)) + c) | 0
+      a = (a + (d ^ (b & (c ^ d))) + (x4 + 0xf57c0faf)) | 0
+      a = (((a << 7) | (a >>> 25)) + b) | 0
+      d = (d + (c ^ (a & (b ^ c))) + (x5 + 0x4787c62a)) | 0
+      d = (((d << 12) | (d >>> 20)) + a) | 0
+      c = (c + (b ^ (d & (a ^ b))) + (x6 + 0xa8304613)) | 0
+      c = (((c << 17) | (c >>> 15)) + d) | 0
+      b = (b + (a ^ (c & (d ^ a))) + (x7 + 0xfd469501)) | 0
+      b = (((b << 22) | (b >>> 10)) + c) | 0
+      a = (a + (d ^ (b & (c ^ d))) + (x8 + 0x698098d8)) | 0
+      a = (((a << 7) | (a >>> 25)) + b) | 0
+      d = (d + (c ^ (a & (b ^ c))) + (x9 + 0x8b44f7af)) | 0
+      d = (((d << 12) | (d >>> 20)) + a) | 0
+      c = (c + (b ^ (d & (a ^ b))) + (x10 + 0xffff5bb1)) | 0
+      c = (((c << 17) | (c >>> 15)) + d) | 0
+      b = (b + (a ^ (c & (d ^ a))) + (x11 + 0x895cd7be)) | 0
+      b = (((b << 22) | (b >>> 10)) + c) | 0
+      a = (a + (d ^ (b & (c ^ d))) + (x12 + 0x6b901122)) | 0
+      a = (((a << 7) | (a >>> 25)) + b) | 0
+      d = (d + (c ^ (a & (b ^ c))) + (x13 + 0xfd987193)) | 0
+      d = (((d << 12) | (d >>> 20)) + a) | 0
+      c = (c + (b ^ (d & (a ^ b))) + (x14 + 0xa679438e)) | 0
+      c = (((c << 17) | (c >>> 15)) + d) | 0
+      b = (b + (a ^ (c & (d ^ a))) + (x15 + 0x49b40821)) | 0
+      b = (((b << 22) | (b >>> 10)) + c) | 0
+
+      a = (a + (c ^ (d & (b ^ c))) + (x1 + 0xf61e2562)) | 0
+      a = (((a << 5) | (a >>> 27)) + b) | 0
+      d = (d + (b ^ (c & (a ^ b))) + (x6 + 0xc040b340)) | 0
+      d = (((d << 9) | (d >>> 23)) + a) | 0
+      c = (c + (a ^ (b & (d ^ a))) + (x11 + 0x265e5a51)) | 0
+      c = (((c << 14) | (c >>> 18)) + d) | 0
+      b = (b + (d ^ (a & (c ^ d))) + (x0 + 0xe9b6c7aa)) | 0
+      b = (((b << 20) | (b >>> 12)) + c) | 0
+      a = (a + (c ^ (d & (b ^ c))) + (x5 + 0xd62f105d)) | 0
+      a = (((a << 5) | (a >>> 27)) + b) | 0
+      d = (d + (b ^ (c & (a ^ b))) + (x10 + 0x02441453)) | 0
+      d = (((d << 9) | (d >>> 23)) + a) | 0
+      c = (c + (a ^ (b & (d ^ a))) + (x15 + 0xd8a1e681)) | 0
+      c = (((c << 14) | (c >>> 18)) + d) | 0
+      b = (b + (d ^ (a & (c ^ d))) + (x4 + 0xe7d3fbc8)) | 0
+      b = (((b << 20) | (b >>> 12)) + c) | 0
+      a = (a + (c ^ (d & (b ^ c))) + (x9 + 0x21e1cde6)) | 0
+      a = (((a << 5) | (a >>> 27)) + b) | 0
+      d = (d + (b ^ (c & (a ^ b))) + (x14 + 0xc33707d6)) | 0
+      d = (((d << 9) | (d >>> 23)) + a) | 0
+      c = (c + (a ^ (b & (d ^ a))) + (x3 + 0xf4d50d87)) | 0
+      c = (((c << 14) | (c >>> 18)) + d) | 0
+      b = (b + (d ^ (a & (c ^ d))) + (x8 + 0x455a14ed)) | 0
+      b = (((b << 20) | (b >>> 12)) + c) | 0
+      a = (a + (c ^ (d & (b ^ c))) + (x13 + 0xa9e3e905)) | 0
+      a = (((a << 5) | (a >>> 27)) + b) | 0
+      d = (d + (b ^ (c & (a ^ b))) + (x2 + 0xfcefa3f8)) | 0
+      d = (((d << 9) | (d >>> 23)) + a) | 0
+      c = (c + (a ^ (b & (d ^ a))) + (x7 + 0x676f02d9)) | 0
+      c = (((c << 14) | (c >>> 18)) + d) | 0
+      b = (b + (d ^ (a & (c ^ d))) + (x12 + 0x8d2a4c8a)) | 0
+      b = (((b << 20) | (b >>> 12)) + c) | 0
+
+      a = (a + (b ^ c ^ d) + (x5 + 0xfffa3942)) | 0
+      a = (((a << 4) | (a >>> 28)) + b) | 0
+      d = (d + (a ^ b ^ c) + (x8 + 0x8771f681)) | 0
+      d = (((d << 11) | (d >>> 21)) + a) | 0
+      c = (c + (d ^ a ^ b) + (x11 + 0x6d9d6122)) | 0
+      c = (((c << 16) | (c >>> 16)) + d) | 0
+      b = (b + (c ^ d ^ a) + (x14 + 0xfde5380c)) | 0
+      b = (((b << 23) | (b >>> 9)) + c) | 0
+      a = (a + (b ^ c ^ d) + (x1 + 0xa4beea44)) | 0
+      a = (((a << 4) | (a >>> 28)) + b) | 0
+      d = (d + (a ^ b ^ c) + (x4 + 0x4bdecfa9)) | 0
+      d = (((d << 11) | (d >>> 21)) + a) | 0
+      c = (c + (d ^ a ^ b) + (x7 + 0xf6bb4b60)) | 0
+      c = (((c << 16) | (c >>> 16)) + d) | 0
+      b = (b + (c ^ d ^ a) + (x10 + 0xbebfbc70)) | 0
+      b = (((b << 23) | (b >>> 9)) + c) | 0
+      a = (a + (b ^ c ^ d) + (x13 + 0x289b7ec6)) | 0
+      a = (((a << 4) | (a >>> 28)) + b) | 0
+      d = (d + (a ^ b ^ c) + (x0 + 0xeaa127fa)) | 0
+      d = (((d << 11) | (d >>> 21)) + a) | 0
+      c = (c + (d ^ a ^ b) + (x3 + 0xd4ef3085)) | 0
+      c = (((c << 16) | (c >>> 16)) + d) | 0
+      b = (b + (c ^ d ^ a) + (x6 + 0x04881d05)) | 0
+      b = (((b << 23) | (b >>> 9)) + c) | 0
+      a = (a + (b ^ c ^ d) + (x9 + 0xd9d4d039)) | 0
+      a = (((a << 4) | (a >>> 28)) + b) | 0
+      d = (d + (a ^ b ^ c) + (x12 + 0xe6db99e5)) | 0
+      d = (((d << 11) | (d >>> 21)) + a) | 0
+      c = (c + (d ^ a ^ b) + (x15 + 0x1fa27cf8)) | 0
+      c = (((c << 16) | (c >>> 16)) + d) | 0
+      b = (b + (c ^ d ^ a) + (x2 + 0xc4ac5665)) | 0
+      b = (((b << 23) | (b >>> 9)) + c) | 0
+
+      a = (a + (c ^ (b | ~d)) + (x0 + 0xf4292244)) | 0
+      a = (((a << 6) | (a >>> 26)) + b) | 0
+      d = (d + (b ^ (a | ~c)) + (x7 + 0x432aff97)) | 0
+      d = (((d << 10) | (d >>> 22)) + a) | 0
+      c = (c + (a ^ (d | ~b)) + (x14 + 0xab9423a7)) | 0
+      c = (((c << 15) | (c >>> 17)) + d) | 0
+      b = (b + (d ^ (c | ~a)) + (x5 + 0xfc93a039)) | 0
+      b = (((b << 21) | (b >>> 11)) + c) | 0
+      a = (a + (c ^ (b | ~d)) + (x12 + 0x655b59c3)) | 0
+      a = (((a << 6) | (a >>> 26)) + b) | 0
+      d = (d + (b ^ (a | ~c)) + (x3 + 0x8f0ccc92)) | 0
+      d = (((d << 10) | (d >>> 22)) + a) | 0
+      c = (c + (a ^ (d | ~b)) + (x10 + 0xffeff47d)) | 0
+      c = (((c << 15) | (c >>> 17)) + d) | 0
+      b = (b + (d ^ (c | ~a)) + (x1 + 0x85845dd1)) | 0
+      b = (((b << 21) | (b >>> 11)) + c) | 0
+      a = (a + (c ^ (b | ~d)) + (x8 + 0x6fa87e4f)) | 0
+      a = (((a << 6) | (a >>> 26)) + b) | 0
+      d = (d + (b ^ (a | ~c)) + (x15 + 0xfe2ce6e0)) | 0
+      d = (((d << 10) | (d >>> 22)) + a) | 0
+      c = (c + (a ^ (d | ~b)) + (x6 + 0xa3014314)) | 0
+      c = (((c << 15) | (c >>> 17)) + d) | 0
+      b = (b + (d ^ (c | ~a)) + (x13 + 0x4e0811a1)) | 0
+      b = (((b << 21) | (b >>> 11)) + c) | 0
+      a = (a + (c ^ (b | ~d)) + (x4 + 0xf7537e82)) | 0
+      a = (((a << 6) | (a >>> 26)) + b) | 0
+      d = (d + (b ^ (a | ~c)) + (x11 + 0xbd3af235)) | 0
+      d = (((d << 10) | (d >>> 22)) + a) | 0
+      c = (c + (a ^ (d | ~b)) + (x2 + 0x2ad7d2bb)) | 0
+      c = (((c << 15) | (c >>> 17)) + d) | 0
+      b = (b + (d ^ (c | ~a)) + (x9 + 0xeb86d391)) | 0
+      b = (((b << 21) | (b >>> 11)) + c) | 0
+
+      a = (a + aa) | 0
+      b = (b + bb) | 0
+      c = (c + cc) | 0
+      d = (d + dd) | 0
+      ofs = ofs + 64
+      len = len - 64
+    }
+
+    buf[0] = a >>> 0
+    buf[1] = b >>> 0
+    buf[2] = c >>> 0
+    buf[3] = d >>> 0
   }
 
   /*
@@ -16301,6 +16632,10 @@
     this.pfnSetTextInputBuffer = null // void (*)(const char *)
     this.pfnPIC_Bind = null // int (*)(HIMAGE)
     this.pTriAPI = null // struct triangleapi_s *
+    // JS only: WebStartNext(fn) runs the call fn as a step of its own of the
+    // start of the engine (Host_StartNext, host.js), after the steps added
+    // before it; after the start it runs fn at once, as C
+    this.pfnWebStartNext = null // void (*)(void (*)(void))
   }
   ui_extendedfuncs_t.prototype.copyFrom = function (src) {
     this.pfnEnableTextInput = src.pfnEnableTextInput
@@ -16321,6 +16656,7 @@
     this.pfnSetTextInputBuffer = src.pfnSetTextInputBuffer
     this.pfnPIC_Bind = src.pfnPIC_Bind
     this.pTriAPI = src.pTriAPI
+    this.pfnWebStartNext = src.pfnWebStartNext
   }
   ui_extendedfuncs_t.prototype.clear = function () {
     this.pfnEnableTextInput = null
@@ -16341,6 +16677,7 @@
     this.pfnSetTextInputBuffer = null
     this.pfnPIC_Bind = null
     this.pTriAPI = null
+    this.pfnWebStartNext = null
   }
 
   // struct UI_EXTENDED_FUNCTIONS (engine/menu_int.h)
@@ -19501,6 +19838,14 @@
     this.GetRootDirectory = null // qboolean (*)(char *, size_t)
     this.MakeGameInfo = null // void (*)(void)
     this.FindFile_f = null // void (*)(const char *)
+    // JS only: files of the zip inflated in advance (memfs.js), so that a
+    // later read finds them in the cache. WebPreload(zipdata) mounts the zip
+    // before InitStdio and queues its WADs; WebPrefetch(path) queues a file
+    // ("valve/halflife.wad"); WebPrefetchStep(ms) inflates the queued files
+    // for about ms milliseconds, and returns true while some are left.
+    this.WebPreload = null // void (*)(Uint8Array)
+    this.WebPrefetch = null // void (*)(const char *)
+    this.WebPrefetchStep = null // qboolean (*)(double)
   }
   fs_api_t.prototype.copyFrom = function (src) {
     this.InitStdio = src.InitStdio
@@ -19556,6 +19901,9 @@
     this.GetRootDirectory = src.GetRootDirectory
     this.MakeGameInfo = src.MakeGameInfo
     this.FindFile_f = src.FindFile_f
+    this.WebPreload = src.WebPreload
+    this.WebPrefetch = src.WebPrefetch
+    this.WebPrefetchStep = src.WebPrefetchStep
   }
   fs_api_t.prototype.clear = function () {
     this.InitStdio = null
@@ -19611,6 +19959,9 @@
     this.GetRootDirectory = null
     this.MakeGameInfo = null
     this.FindFile_f = null
+    this.WebPreload = null
+    this.WebPrefetch = null
+    this.WebPrefetchStep = null
   }
 
   // struct fs_interface_t (filesystem/filesystem.h)
@@ -20866,11 +21217,13 @@
     // - Names are case sensitive, as on Linux: the case-insensitive emulation of
     //   dir.c runs over this tree as it runs over a Linux file system.
     // - A file of the zip that is stored (method 0) is read from the zip. A
-    //   deflated one (method 8) is inflated (Q_Inflate) when it is read: a read
-    //   of the whole file goes straight to the reader's buffer, a partial read
-    //   (the WAD files, read lump by lump) keeps the inflated data in a cache
-    //   of MEMFS_CACHE_LIMIT bytes, where the least recently used files are
-    //   dropped first. Other methods (and zip64) are not supported.
+    //   deflated one (method 8) is inflated (Q_Inflate) when it is first read,
+    //   into a cache of MEMFS_CACHE_LIMIT bytes, where the least recently used
+    //   files are dropped first. Other methods (and zip64) are not supported.
+    // - A deflated file can also be inflated in advance, a few blocks at a
+    //   time (memfs_prefetch, memfs_prefetchstep), so that a later read finds
+    //   it in the cache: the WADs before the engine starts (memfs_preload), as
+    //   the page shows that it is loading.
     // - A file of the zip that is written becomes a file in memory.
     // - The root also holds extras.pk3, a file in memory: the pictures of the
     //   menu controls that the port draws (extras.js). cstrike/ gets the
@@ -20907,7 +21260,16 @@
     // libc's errno: set by the memfs_* calls that fail
     var errno = 0
 
-    var MEMFS_CACHE_LIMIT = 128 * 1024 * 1024
+    // the 32 WADs of the game (103 MB inflated) are opened at start and again
+    // at each map load (FS_Rescan), and a map load reads about 66 MB more
+    // (de_dust2), many files more than once (the server, the client, the
+    // hashes of the player models). With 128 MB the WADs were dropped at the
+    // map load, and inflated again (0.3 seconds).
+    var MEMFS_CACHE_LIMIT = 256 * 1024 * 1024
+
+    // the bytes that memfs_prefetchstep inflates between two looks at the
+    // clock (whole blocks: a little more)
+    var MEMFS_PREFETCH_BYTES = 256 * 1024
 
     // the signatures of the zip format
     var MEMFS_ZIP_LOCAL = 0x04034b50
@@ -20928,6 +21290,10 @@
       this.compsize = 0 // the compressed size in the zip
       this.data = null // the bytes of a file in memory (length >= size)
       this.cache = null // the inflated bytes of a deflated file of the zip
+      this.older = null // the node used before it in the cache
+      this.newer = null // the node used after it in the cache
+      this.queued = false // in the queue of memfs_prefetchstep
+      this.prefetch = null // the Q_InflateBegin state of memfs_prefetchstep
     }
 
     // an open file (C's open file description: dup gives another descriptor of
@@ -20949,8 +21315,10 @@
     var memfs_zip = null // the zip (Uint8Array)
     var memfs_root = null
     var memfs_fds = [] // memfs_file_t by descriptor (0, 1 and 2 are not used)
-    var memfs_cached = [] // the nodes with a cache, least recently used first
+    var memfs_oldest = null // the nodes with a cache, from the least recently
+    var memfs_newest = null // used to the most (older, newer)
     var memfs_cachesize = 0
+    var memfs_prefetchq = [] // the nodes to inflate in advance, first first
 
     function strerror(e) {
       switch (e) {
@@ -21125,8 +21493,10 @@
 
       memfs_zip = zipdata
       memfs_root = new memfs_node_t("", true)
-      memfs_cached = []
+      memfs_oldest = null
+      memfs_newest = null
       memfs_cachesize = 0
+      memfs_prefetchq = []
 
       if (!zipdata || zipdata.length < 22) {
         return !zipdata
@@ -21365,27 +21735,60 @@
       return false
     }
 
-    function memfs_dropcache(node) {
-      var i = memfs_cached.indexOf(node)
-
-      if (i >= 0) {
-        memfs_cached.splice(i, 1)
-        memfs_cachesize = memfs_cachesize - node.cache.length
+    // takes a node with a cache out of the list of the cache
+    function memfs_unlink(node) {
+      if (node.older) {
+        node.older.newer = node.newer
+      } else {
+        memfs_oldest = node.newer
       }
+      if (node.newer) {
+        node.newer.older = node.older
+      } else {
+        memfs_newest = node.older
+      }
+      node.older = null
+      node.newer = null
+    }
+
+    // puts a node with a cache at the end of the list (the most recently used)
+    function memfs_link(node) {
+      node.older = memfs_newest
+      node.newer = null
+      if (memfs_newest) {
+        memfs_newest.newer = node
+      } else {
+        memfs_oldest = node
+      }
+      memfs_newest = node
+    }
+
+    function memfs_dropcache(node) {
+      memfs_unlink(node)
+      memfs_cachesize = memfs_cachesize - node.cache.length
       node.cache = null
+    }
+
+    // gives node the inflated bytes data; the least recently used files are
+    // dropped while the cache is over MEMFS_CACHE_LIMIT
+    function memfs_putcache(node, data) {
+      node.cache = data
+      memfs_link(node)
+      memfs_cachesize = memfs_cachesize + data.length
+
+      while (memfs_cachesize > MEMFS_CACHE_LIMIT && memfs_oldest !== memfs_newest) {
+        memfs_dropcache(memfs_oldest)
+      }
     }
 
     // the inflated bytes of a deflated file of the zip, or null
     function memfs_getcache(node) {
-      var i
       var data
-      var old
 
       if (node.cache) {
-        i = memfs_cached.indexOf(node)
-        if (i >= 0 && i !== memfs_cached.length - 1) {
-          memfs_cached.splice(i, 1)
-          memfs_cached.push(node)
+        if (node !== memfs_newest) {
+          memfs_unlink(node)
+          memfs_link(node)
         }
         return node.cache
       }
@@ -21395,17 +21798,179 @@
         return null
       }
 
-      node.cache = data
-      memfs_cached.push(node)
-      memfs_cachesize = memfs_cachesize + data.length
+      memfs_putcache(node, data)
+      return data
+    }
 
-      while (memfs_cachesize > MEMFS_CACHE_LIMIT && memfs_cached.length > 1) {
-        old = memfs_cached.shift()
-        memfs_cachesize = memfs_cachesize - old.cache.length
-        old.cache = null
+    // milliseconds, for memfs_prefetchstep
+    function memfs_clock() {
+      var perf = globals.window.performance
+
+      if (perf && perf.now) {
+        return perf.now()
+      }
+      return Date.now()
+    }
+
+    // takes node out of the queue of memfs_prefetchstep (what it inflated is
+    // dropped)
+    function memfs_prefetchdrop(node) {
+      var i = memfs_prefetchq.indexOf(node)
+
+      if (i >= 0) {
+        memfs_prefetchq.splice(i, 1)
+      }
+      node.queued = false
+      node.prefetch = null
+    }
+
+    // a read of a file in the queue: the rest of it is inflated now
+    function memfs_prefetchnow(node) {
+      var state = node.prefetch
+
+      memfs_prefetchdrop(node)
+
+      // not started yet: memfs_getcache inflates it
+      if (!state) {
+        return
       }
 
-      return data
+      // the count is more than the space left: to the end of the stream
+      if (
+        Q_InflateStep(state, node.size + 1) === Q_INFLATE_STREAM_END &&
+        state.out === node.size
+      ) {
+        memfs_putcache(node, state.dst)
+      }
+    }
+
+    // the deflated file node of the zip to the queue of memfs_prefetchstep,
+    // unless it is there or in the cache
+    function memfs_prefetchnode(node) {
+      if (
+        node.isdir ||
+        node.zipofs < 0 ||
+        node.method !== 8 ||
+        node.cache ||
+        node.queued
+      ) {
+        return
+      }
+
+      node.queued = true
+      memfs_prefetchq.push(node)
+    }
+
+    /*
+    ====================
+    memfs_prefetch
+
+    Queues a file of the zip (a path as memfs_open takes it) to be inflated
+    in advance by memfs_prefetchstep; nothing for a file that is missing,
+    stored, in memory, in the cache or queued
+    ====================
+    */
+    function memfs_prefetch(path) {
+      var olderrno = errno // the error of the last call stays
+      var node = memfs_lookup(path)
+
+      errno = olderrno
+      if (node) {
+        memfs_prefetchnode(node)
+      }
+    }
+
+    /*
+    ====================
+    memfs_prefetchstep
+
+    Inflates the queued files, a few blocks at a time, for about ms
+    milliseconds; each file goes to the cache when it is whole. Returns true
+    while some are left.
+    ====================
+    */
+    function memfs_prefetchstep(ms) {
+      var start = memfs_clock()
+      var node
+      var state
+      var status
+
+      while (memfs_prefetchq.length) {
+        node = memfs_prefetchq[0]
+
+        if (!node.prefetch) {
+          if (
+            !memfs_dataofs(node) ||
+            node.dataofs + node.compsize > memfs_zip.length
+          ) {
+            memfs_prefetchdrop(node) // a read fails as it would
+            continue
+          }
+          node.prefetch = Q_InflateBegin(
+            memfs_zip,
+            node.dataofs,
+            node.compsize,
+            new Uint8Array(node.size),
+            0,
+            node.size
+          )
+        }
+
+        state = node.prefetch
+        status = Q_InflateStep(state, MEMFS_PREFETCH_BYTES)
+        if (status !== Q_INFLATE_OK) {
+          memfs_prefetchdrop(node)
+          // bad data is left to the read, which fails as it would
+          if (status === Q_INFLATE_STREAM_END && state.out === node.size) {
+            memfs_putcache(node, state.dst)
+          }
+        }
+
+        if (memfs_clock() - start >= ms) {
+          break
+        }
+      }
+
+      return memfs_prefetchq.length > 0
+    }
+
+    /*
+    ====================
+    memfs_preload
+
+    Mounts the zip before InitStdio (which then finds it mounted) and queues
+    its WADs, the *.wad files of the folders of the root: at start the
+    filesystem opens each one (FS_AddGameDirectory), and W_Open needs it
+    whole, as the directory of a WAD is at its end. The engine inflates them
+    with memfs_prefetchstep before Host_Main, while the page shows that it is
+    loading.
+    ====================
+    */
+    function memfs_preload(zipdata) {
+      var dir
+      var node
+      var name
+      var file
+
+      if (!memfs_mount(zipdata)) {
+        // not a zip: InitStdio mounts it again and says so
+        memfs_zip = null
+        memfs_root = null
+        return
+      }
+
+      for (name in memfs_root.children) {
+        dir = memfs_root.children[name]
+        if (!dir.isdir) {
+          continue
+        }
+        for (file in dir.children) {
+          node = dir.children[file]
+          if (/\.wad$/i.test(file)) {
+            memfs_prefetchnode(node)
+          }
+        }
+      }
     }
 
     // makes a file of the zip a file in memory (before it is written)
@@ -21414,6 +21979,10 @@
 
       if (node.zipofs < 0) {
         return true
+      }
+
+      if (node.queued) {
+        memfs_prefetchdrop(node)
       }
 
       data = new Uint8Array(Q_max(node.size, 64))
@@ -21615,13 +22184,12 @@
           return -1
         }
         Q_memcpy(buf, bufofs, memfs_zip, node.dataofs + f.pos, n)
-      } else if (!node.cache && f.pos === 0 && n === node.size) {
-        // the whole file: inflated straight into buf
-        if (!memfs_inflate(node, buf, bufofs)) {
-          errno = EIO
-          return -1
-        }
       } else {
+        // deflated: inflated once, into the cache (a map load reads many
+        // files more than once: the server, the client, the hashes)
+        if (node.queued) {
+          memfs_prefetchnow(node)
+        }
         data = memfs_getcache(node)
         if (!data) {
           errno = EIO
@@ -21810,6 +22378,9 @@
         if (old.cache) {
           memfs_dropcache(old)
         }
+        if (old.queued) {
+          memfs_prefetchdrop(old)
+        }
       }
 
       delete oldnode.parent.children[oldnode.name]
@@ -21838,6 +22409,9 @@
 
       if (node.cache) {
         memfs_dropcache(node)
+      }
+      if (node.queued) {
+        memfs_prefetchdrop(node)
       }
 
       delete node.parent.children[node.name]
@@ -28843,6 +29417,11 @@
       api.MakeGameInfo = FS_MakeGameInfo
       api.FindFile_f = FS_FindFile_f
 
+      // JS only: see fs_api_t
+      api.WebPreload = memfs_preload
+      api.WebPrefetch = memfs_prefetch
+      api.WebPrefetchStep = memfs_prefetchstep
+
       return api
     }
 
@@ -31924,6 +32503,34 @@
     var GL_ResampleTexture_p1 = new Int32Array(0x1000)
     var GL_ResampleTexture_p2 = new Int32Array(0x1000)
 
+    // JS only: the masks of the averages of RGBA pixels taken as 32 bit words,
+    // the four bytes of a pixel at once (GL_ResampleTexture, GL_BuildMipMap). A
+    // byte of the average of four pixels, (a + b + c + d) >> 2, is the sum of
+    // the upper six bits of the four bytes, (a >> 2) + ... + (d >> 2), at most
+    // 252, plus the sum of their lower two bits, (a & 3) + ... + (d & 3), at
+    // most 12, shifted right by 2. Masked so, no sum carries into the next
+    // byte, so each byte gets the value of C, in either byte order. The
+    // average of two pixels, (a + b) >> 1, is the same with the upper seven
+    // bits and the lower one.
+    var GL_AVERAGE_HIGH6 = 0x3f3f3f3f
+    var GL_AVERAGE_LOW2 = 0x03030303
+    var GL_AVERAGE_HIGH7 = 0x7f7f7f7f
+    var GL_AVERAGE_LOW1 = 0x01010101
+
+    // JS only: the first count pixels of an RGBA image as 32 bit words, an
+    // Int32Array over the same bytes (C's uint *), or null when buf can not be
+    // seen so (not a Uint8Array, not aligned on 4 bytes, or shorter)
+    function GL_PixelWords(buf, count) {
+      if (
+        !(buf instanceof Uint8Array) ||
+        (buf.byteOffset & 3) !== 0 ||
+        buf.length < count * 4
+      ) {
+        return null
+      }
+      return new Int32Array(buf.buffer, buf.byteOffset, count)
+    }
+
     /*
     ================
     GL_ResampleTexture
@@ -31947,6 +32554,14 @@
       var i
       var x
       var y
+      var inWords
+      var outWords
+      var high6 = GL_AVERAGE_HIGH6
+      var low2 = GL_AVERAGE_LOW2
+      var a
+      var b
+      var c
+      var d
 
       if (!source) {
         return null
@@ -31982,6 +32597,11 @@
       var pix3
       var pix4
       var o
+
+      // JS: the pixels as 32 bit words for the loop without normal maps (null
+      // when a buffer can not be seen so: then the loop over bytes)
+      inWords = isNormalMap ? null : GL_PixelWords(source, inWidth * inHeight)
+      outWords = inWords ? GL_PixelWords(out, outWidth * outHeight) : null
 
       if (isNormalMap) {
         // JS: out += outWidth at the end of each row
@@ -32024,6 +32644,33 @@
             out[o + 3] = 255
           }
           outofs = outofs + outWidth * 4
+        }
+      } else if (outWords) {
+        // JS: the loop below with the four bytes of a pixel at once (see
+        // GL_AVERAGE_HIGH6): the same bytes, about twice as fast. inRow1,
+        // inRow2 and outofs count words here; p1 and p2 count bytes, as in C
+        for (y = 0; y < outHeight; y++) {
+          inRow1 =
+            inWidth * (Q_fround(Q_fround((y + 0.25) * inHeight) / outHeight) | 0)
+          inRow2 =
+            inWidth * (Q_fround(Q_fround((y + 0.75) * inHeight) / outHeight) | 0)
+
+          for (x = 0; x < outWidth; x++) {
+            a = inWords[inRow1 + (p1[x] >> 2)]
+            b = inWords[inRow1 + (p2[x] >> 2)]
+            c = inWords[inRow2 + (p1[x] >> 2)]
+            d = inWords[inRow2 + (p2[x] >> 2)]
+
+            outWords[outofs + x] =
+              (((a >>> 2) & high6) +
+                ((b >>> 2) & high6) +
+                ((c >>> 2) & high6) +
+                ((d >>> 2) & high6) +
+                ((((a & low2) + (b & low2) + (c & low2) + (d & low2)) >>> 2) &
+                  low2)) |
+              0
+          }
+          outofs = outofs + outWidth
         }
       } else {
         // JS: out += outWidth at the end of each row
@@ -39309,6 +39956,7 @@
     =================
     */
     // JS: buf is a Uint8Array (RGBA from element 0); in and out are offsets in it
+    // (in bytes, or in words for the loop over 32 bit words)
     function GL_BuildMipMap(buf, srcWidth, srcHeight, srcDepth, flags) {
       if (!buf) {
         return
@@ -39325,10 +39973,60 @@
       var row
       var x
       var y
+      var words
+      var high6 = GL_AVERAGE_HIGH6
+      var low2 = GL_AVERAGE_LOW2
+      var high7 = GL_AVERAGE_HIGH7
+      var low1 = GL_AVERAGE_LOW1
+      var a
+      var b
+      var c
+      var d
 
       if (FBitSet(flags, TF_ALPHACONTRAST)) {
         // JS: memset( in, mipWidth, mipWidth * mipHeight * 4 )
         Q_fill(buf, mipWidth & 0xff, 0, mipWidth * mipHeight * 4)
+        return
+      }
+
+      // JS: one layer without TF_NORMALMAP (every texture of the renderer that
+      // gets mipmaps) as 32 bit words, the four bytes of a pixel at once (see
+      // GL_AVERAGE_HIGH6): the same bytes, about twice as fast. in, next, row
+      // and out count words (the rows have no padding: ALIGN( x, 1 ) is x)
+      words =
+        srcDepth === 1 && !FBitSet(flags, TF_NORMALMAP)
+          ? GL_PixelWords(buf, srcWidth * srcHeight)
+          : null
+      if (words) {
+        for (y = 0; y < mipHeight; y++) {
+          next = (y << 1) + 1 < srcHeight ? input + srcWidth : input
+          row = 0
+          for (x = 0; x < mipWidth; x++) {
+            a = words[input + row]
+            c = words[next + row]
+            if ((x << 1) + 1 < srcWidth) {
+              b = words[input + row + 1]
+              d = words[next + row + 1]
+              words[out] =
+                (((a >>> 2) & high6) +
+                  ((b >>> 2) & high6) +
+                  ((c >>> 2) & high6) +
+                  ((d >>> 2) & high6) +
+                  ((((a & low2) + (b & low2) + (c & low2) + (d & low2)) >>> 2) &
+                    low2)) |
+                0
+            } else {
+              words[out] =
+                (((a >>> 1) & high7) +
+                  ((c >>> 1) & high7) +
+                  ((((a & low1) + (c & low1)) >>> 1) & low1)) |
+                0
+            }
+            row = row + 2
+            out = out + 1
+          }
+          input = input + srcWidth * 2
+        }
         return
       }
 
@@ -58355,19 +59053,48 @@
 
     var WebGL_Unpack_buffer = null
 
+    // the RGBA pixels (r, r, r, 255) of the 256 values of r as 32 bit words, in
+    // the byte order of the machine (the base format LUMINANCE)
+    function WebGL_LuminanceWords() {
+      var words = new Int32Array(256)
+      var bytes = new Uint8Array(words.buffer)
+      var r
+      for (r = 0; r < 256; r++) {
+        bytes[r * 4] = r
+        bytes[r * 4 + 1] = r
+        bytes[r * 4 + 2] = r
+        bytes[r * 4 + 3] = 255
+      }
+      return words
+    }
+
+    var WebGL_Unpack_luminance = WebGL_LuminanceWords()
+
     // WebGL_Unpack of GL_RGBA pixels with tight rows, the format of nearly every
     // upload of the renderer (all the 9780 uploads of the load of de_aztec): a
     // copy, or one loop for each base format, instead of two switches for each
     // pixel. The same bytes; that load spent 57-61 ms in WebGL_Unpack before,
-    // 17-18 ms now.
+    // 17-18 ms now. RGB (most of the pixels) sets the alpha of four pixels in
+    // each step, and LUMINANCE writes whole pixels from a table (out, from
+    // WebGL_Unpack_buffer, starts at byte 0): the 27 million pixels of the
+    // load of de_dust2 took 12-15 ms here, 9-11 ms now.
     function WebGL_UnpackRGBA(pixels, out, size, fmt) {
       var i
       var r
+      var words
+      var table
+      var count
       switch (fmt) {
         case WEBGL_FMT_RGB:
           if (pixels.subarray && pixels.length >= size) {
             out.set(pixels.subarray(0, size))
-            for (i = 3; i < size; i = i + 4) {
+            for (i = 3; i + 12 < size; i = i + 16) {
+              out[i] = 255
+              out[i + 4] = 255
+              out[i + 8] = 255
+              out[i + 12] = 255
+            }
+            for (; i < size; i = i + 4) {
               out[i] = 255
             }
             return
@@ -58380,6 +59107,19 @@
           }
           return
         case WEBGL_FMT_LUMINANCE:
+          if (
+            pixels instanceof Uint8Array &&
+            pixels.length >= size &&
+            (out.byteOffset & 3) === 0
+          ) {
+            count = size >> 2
+            words = new Int32Array(out.buffer, out.byteOffset, count)
+            table = WebGL_Unpack_luminance
+            for (i = 0; i < count; i++) {
+              words[i] = table[pixels[i << 2]]
+            }
+            return
+          }
           for (i = 0; i < size; i = i + 4) {
             r = pixels[i]
             out[i] = r
@@ -61810,6 +62550,17 @@
       return EngFuncs.textfuncs.pfnDoubleTime()
     }
 
+    // JS only: fn runs as a step of its own of the start of the engine, after
+    // the steps added before it, or at once after the start
+    // (ui_extendedfuncs_t.pfnWebStartNext; at once when the engine has none)
+    EngFuncs.WebStartNext = function (fn) {
+      if (EngFuncs.textfuncs.pfnWebStartNext) {
+        EngFuncs.textfuncs.pfnWebStartNext(fn)
+      } else {
+        fn()
+      }
+    }
+
     // JS: COM_ParseFile( data, token, size ) and COM_ParseFile( data, token,
     // size, flags, len ): data is the rest of the text (a string), token a one
     // element array that gets the token, len a one element array or null;
@@ -63706,6 +64457,12 @@
       }
     }
 
+    // JS only: false: ApplyBlur makes the sums of all the pixels at once
+    // (GetBlurSums), not with GetBlurValueForPixel for each pixel: the same
+    // bytes, about ten times faster (the heavy blur font took 75 ms of the start
+    // of the page)
+    var CBaseFont_blurEachPixel = false
+
     // protected
     CBaseFont.prototype.ApplyBlur = function (rgbaSz, rgba) {
       if (!this.m_iBlur) {
@@ -63721,6 +64478,8 @@
       var val
       var rgbaOfs = 0 // JS: index into rgba (C moves the pointer)
       var pt = new Point()
+      var accum // JS: the sums of the pixels (GetBlurSums)
+      var i // JS: index into accum
 
       src.set(rgba.subarray(0, size))
 
@@ -63738,19 +64497,87 @@
         distribution[x] = distribution[x] * this.m_fBrighten
       }
 
-      for (y = 0; y < rgbaSz.h; y++) {
-        for (x = 0; x < rgbaSz.w; x++) {
-          // JS: one Point for all the pixels (C++ makes Point( x, y ) each time)
-          pt.x = x
-          pt.y = y
-          this.GetBlurValueForPixel(distribution, src, pt, rgbaSz, rgba, rgbaOfs)
+      if (CBaseFont_blurEachPixel) {
+        for (y = 0; y < rgbaSz.h; y++) {
+          for (x = 0; x < rgbaSz.w; x++) {
+            // JS: one Point for all the pixels (C++ makes Point( x, y ) each time)
+            pt.x = x
+            pt.y = y
+            this.GetBlurValueForPixel(distribution, src, pt, rgbaSz, rgba, rgbaOfs)
 
-          rgbaOfs = rgbaOfs + 4
+            rgbaOfs = rgbaOfs + 4
+          }
+        }
+      } else {
+        accum = this.GetBlurSums(distribution, src, rgbaSz)
+
+        // JS: what GetBlurValueForPixel writes, for each pixel
+        for (i = 0; i < rgbaSz.w * rgbaSz.h; i++) {
+          rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255
+          rgba[i * 4 + 3] = Q_min((accum[i] + 0.5) | 0, 255)
         }
       }
 
       // delete[] distribution;
       // delete[] src;
+    }
+
+    // private
+    // JS only: the sums of GetBlurValueForPixel for all the pixels: the alpha of
+    // the pixels of src around a pixel times their weights. C++ makes the sum of
+    // each pixel from the pixels around it; here each pixel of src adds its
+    // products to the sums of the pixels around it. Each sum gets the same
+    // products (weight * weight2 is made once, the same number) in the same
+    // order (x, then y, as the loops of GetBlurValueForPixel), and the pixels of
+    // alpha 0 are skipped: their products are +0, which changes no sum. So the
+    // sums are the same numbers, and most of the pixels of a glyph are empty.
+    CBaseFont.prototype.GetBlurSums = function (distribution, src, srcSz) {
+      var blur = this.m_iBlur
+      var n = blur * 2 + 1
+      var weights = new Float64Array(n * n) // weight * weight2
+      var accum = new Float64Array(srcSz.w * srcSz.h)
+      var x
+      var y
+      var alpha
+      var minX
+      var maxX
+      var minY
+      var maxY
+      var dstX
+      var dstY
+      var k // index into weights
+      var dst // index into accum
+
+      for (x = 0; x < n; x++) {
+        for (y = 0; y < n; y++) {
+          weights[x * n + y] = distribution[x] * distribution[y]
+        }
+      }
+
+      for (x = 0; x < srcSz.w; x++) {
+        for (y = 0; y < srcSz.h; y++) {
+          alpha = src[(x + y * srcSz.w) * 4 + 3]
+          if (alpha === 0) {
+            continue
+          }
+
+          // the pixels whose sums have this one (GetBlurValueForPixel adds
+          // the pixels from its x - m_iBlur to its x + m_iBlur - 1, and y)
+          minX = Q_max(x - blur + 1, 0)
+          maxX = Q_min(x + blur + 1, srcSz.w)
+          minY = Q_max(y - blur + 1, 0)
+          maxY = Q_min(y + blur + 1, srcSz.h)
+          for (dstX = minX; dstX < maxX; dstX++) {
+            k = (x - dstX + blur) * n + y + blur
+            for (dstY = minY; dstY < maxY; dstY++) {
+              dst = dstX + dstY * srcSz.w
+              accum[dst] = accum[dst] + alpha * weights[k - dstY]
+            }
+          }
+        }
+      }
+
+      return accum
     }
 
     // private
@@ -63816,6 +64643,12 @@
       for (y = pt.x; y < rgbaSz.h; y++) {
         for (x = pt.y; x < rgbaSz.w; x++) {
           src = (x + y * rgbaSz.w) * 4
+
+          // JS: a pixel of alpha 0 adds 0 to the pixels around it: skipped (most
+          // of the pixels of a glyph are empty)
+          if (rgba[src + 3] === 0) {
+            continue
+          }
 
           for (
             shadowX = -this.m_iOutlineSize;
@@ -64487,7 +65320,8 @@
     // The glyphs are drawn by a 2D canvas (fillText) in white with alpha, read
     // back with getImageData into the RGBA buffer of CBaseFont, which puts them
     // in its atlas and uploads it as the other backends do (PIC_Load of a BMP in
-    // memory). The font is the font family of the browser with the name of the
+    // memory); the glyphs of an upload are drawn together and read back at once
+    // (DrawGlyphs). The font is the font family of the browser with the name of the
     // C++ font ("Trebuchet MS", "Tahoma"), or the browser's sans-serif when it has
     // no such family: the game data has no font files.
     //
@@ -64505,6 +65339,20 @@
       this.m_ctx = null // CanvasRenderingContext2D
       this.m_szCSSFont = "" // the CSS font of m_ctx
       this.m_bBoundingBoxes = false // measureText gives actualBoundingBox*
+
+      // the glyphs of an upload, drawn together (DrawGlyphs); only during
+      // UploadGlyphsForRanges
+      this.m_Measures = null // character -> its measures (MeasureChar)
+      this.m_GlyphChars = null // the characters of the upload, in their order
+      this.m_iGlyphNext = 0 // the index in m_GlyphChars of the next glyph
+      this.m_GlyphCells = null // character -> the index of its cell
+      this.m_GlyphPixels = null // the pixels of the cells (getImageData)
+      this.m_iGlyphPixelsW = 0 // the width of m_GlyphPixels
+      this.m_iGlyphCols = 0 // the cells in a row
+      this.m_iGlyphStrideX = 0 // from a cell to the next one, in pixels
+      this.m_iGlyphStrideY = 0
+      this.m_iGlyphCellW = 0 // the size of a cell, the sz of GetCharRGBA
+      this.m_iGlyphCellH = 0
     }
     Q_declareClass(DLL_CLASSES, CCanvasFont, CBaseFont)
 
@@ -64663,14 +65511,35 @@
     // JS: a, b and c are one element arrays: a the left bearing, b the width
     // of the black box, c the rest of the advance
     CCanvasFont.prototype.GetCharABCWidthsNoCache = function (ch, a, b, c) {
-      var m = this.m_ctx.measureText(CCanvasFont_CharString(ch))
+      var m = this.MeasureChar(ch)
+
+      a[0] = m.a
+      b[0] = m.b
+      c[0] = m.c
+    }
+
+    // the measures of a character: a, b and c of GetCharABCWidthsNoCache, and
+    // the box of its ink from the origin (the actualBoundingBox* of measureText).
+    // During an upload they are kept: GetCharRGBA asks twice for each character
+    // (GetCharABCWidths and GetCharABCWidthsNoCache), and DrawGlyphs once more.
+    CCanvasFont.prototype.MeasureChar = function (ch) {
+      var m = this.m_Measures ? this.m_Measures[ch] : undefined
+      var tm
       var left
       var right
-      var advance = Math.round(m.width)
+      var advance
+
+      if (m) {
+        return m
+      }
+
+      tm = this.m_ctx.measureText(CCanvasFont_CharString(ch))
+      advance = Math.round(tm.width)
+      m = { a: 0, b: advance, c: 0, left: 0, right: 0, ascent: 0, descent: 0 }
 
       if (this.m_bBoundingBoxes) {
-        left = Math.floor(-m.actualBoundingBoxLeft)
-        right = Math.ceil(m.actualBoundingBoxRight)
+        left = Math.floor(-tm.actualBoundingBoxLeft)
+        right = Math.ceil(tm.actualBoundingBoxRight)
         if (right < left) {
           right = left
         }
@@ -64678,14 +65547,20 @@
         if (right === left) {
           left = right = 0
         }
-        a[0] = left
-        b[0] = right - left
-        c[0] = advance - a[0] - b[0]
-      } else {
-        a[0] = 0
-        b[0] = advance
-        c[0] = 0
+        m.a = left
+        m.b = right - left
+        m.c = advance - m.a - m.b
+
+        m.left = tm.actualBoundingBoxLeft
+        m.right = tm.actualBoundingBoxRight
+        m.ascent = tm.actualBoundingBoxAscent
+        m.descent = tm.actualBoundingBoxDescent
       }
+
+      if (this.m_Measures) {
+        this.m_Measures[ch] = m
+      }
+      return m
     }
 
     CCanvasFont.prototype.HasChar = function (ch) {
@@ -64708,26 +65583,59 @@
       var dst
       var alpha
       var wide
+      var cell = -1 // the cell of the glyph in m_GlyphPixels
+      var width // the width of pixels
+      var x0 // where the glyph is in pixels
+      var y0
 
       this.GetCharABCWidths(ch, a, b, c) // speed up cache
 
       // the widths of the glyph itself (GetCharABCWidths adds the blur)
       this.GetCharABCWidthsNoCache(ch, a, b, c)
 
-      this.SetCanvasSize(sz.w, sz.h)
-      this.m_ctx.clearRect(0, 0, sz.w, sz.h)
-      this.m_ctx.fillText(CCanvasFont_CharString(ch), efx - a[0], this.m_iAscent)
+      // the next glyph of an upload: from the glyphs drawn together, in cells of
+      // the size of sz (DrawGlyphs draws the next ones when it is not there)
+      if (
+        this.m_bBoundingBoxes &&
+        this.m_GlyphChars &&
+        this.m_GlyphChars[this.m_iGlyphNext] === ch
+      ) {
+        if (
+          !this.m_GlyphCells ||
+          this.m_GlyphCells[ch] === undefined ||
+          this.m_iGlyphCellW !== sz.w ||
+          this.m_iGlyphCellH !== sz.h
+        ) {
+          this.DrawGlyphs(sz)
+        }
+        cell = this.m_GlyphCells[ch]
+        this.m_iGlyphNext = this.m_iGlyphNext + 1
+      }
+
+      if (cell >= 0) {
+        pixels = this.m_GlyphPixels
+        width = this.m_iGlyphPixelsW
+        x0 = (cell % this.m_iGlyphCols) * this.m_iGlyphStrideX
+        y0 = ((cell / this.m_iGlyphCols) | 0) * this.m_iGlyphStrideY
+      } else {
+        this.SetCanvasSize(sz.w, sz.h)
+        this.m_ctx.clearRect(0, 0, sz.w, sz.h)
+        this.m_ctx.fillText(CCanvasFont_CharString(ch), efx - a[0], this.m_iAscent)
+
+        image = this.m_ctx.getImageData(0, 0, sz.w, sz.h)
+        pixels = image.data
+        width = image.width
+        x0 = 0
+        y0 = 0
+      }
 
       // FONT_UNDERLINE: JS: not drawn (no menu font asks for it); the texture
       // name has its "u" anyway
 
-      image = this.m_ctx.getImageData(0, 0, sz.w, sz.h)
-      pixels = image.data
-
       // iterate through copying the drawn glyph into the buffer
       for (y = 0; y < sz.h; y++) {
         for (x = 0; x < sz.w; x++) {
-          src = (y * image.width + x) * 4
+          src = ((y0 + y) * width + x0 + x) * 4
           dst = (y * sz.w + x) * 4
           alpha = pixels[src + 3]
 
@@ -64758,6 +65666,113 @@
       this.ApplyOutline(new Point(0, 0), sz, rgba)
       this.ApplyScanline(sz, rgba)
       this.ApplyStrikeout(sz, rgba)
+    }
+
+    // the most pixels DrawGlyphs draws at once (8 MB of RGBA)
+    var CCANVASFONT_GLYPHS_PIXELS = 2048 * 1024
+
+    // the room DrawGlyphs leaves between its cells past the most the measured
+    // box of a glyph goes out of its cell: the ink of the glyphs of the menu
+    // fonts went at most 1.6 pixels past their measured boxes
+    var CCANVASFONT_CELL_GAP = 8
+
+    // draws the next glyphs of the upload (from m_iGlyphNext) on the canvas,
+    // each in a cell of the size sz where it is drawn as GetCharRGBA draws one
+    // glyph alone, and reads them all with one getImageData: a canvas, a
+    // fillText and a getImageData for each glyph took about 80 ms of the start
+    // of the page. Text drawn at whole pixels gives the same pixels anywhere on
+    // the canvas, and the cells are apart by the most a glyph goes out of its
+    // cell, plus CCANVASFONT_CELL_GAP: no glyph draws into the cell of another,
+    // so a cell has the pixels of the glyph alone (the same bytes for every
+    // glyph of the menu fonts, checked in Chrome)
+    CCanvasFont.prototype.DrawGlyphs = function (sz) {
+      var efx = this.m_iBlur + this.m_iOutlineSize
+      var chars = this.m_GlyphChars
+      var cells = {}
+      var list = [] // the characters of the cells
+      var outX = 0
+      var outY = 0
+      var strideX
+      var strideY
+      var cols
+      var maxCells
+      var i
+      var m
+      var x
+      var w
+      var h
+
+      // the most a glyph goes out of its cell: left or right, up or down
+      for (i = 0; i < chars.length; i++) {
+        m = this.MeasureChar(chars[i])
+        x = efx - m.a // where GetCharRGBA draws it
+        outX = Q_max(outX, Q_max(m.left - x, x + m.right - sz.w))
+        outY = Q_max(
+          outY,
+          Q_max(m.ascent - this.m_iAscent, this.m_iAscent + m.descent - sz.h)
+        )
+      }
+      strideX = sz.w + Math.ceil(outX) + CCANVASFONT_CELL_GAP
+      strideY = sz.h + Math.ceil(outY) + CCANVASFONT_CELL_GAP
+
+      // the next characters, each once, as many as fit
+      maxCells = Q_max(1, (CCANVASFONT_GLYPHS_PIXELS / (strideX * strideY)) | 0)
+      for (i = this.m_iGlyphNext; i < chars.length && list.length < maxCells; i++) {
+        if (cells[chars[i]] === undefined) {
+          cells[chars[i]] = list.length
+          list.push(chars[i])
+        }
+      }
+
+      cols = Math.ceil(Math.sqrt(list.length))
+      w = cols * strideX
+      h = Math.ceil(list.length / cols) * strideY
+
+      this.SetCanvasSize(w, h)
+      this.m_ctx.clearRect(0, 0, w, h)
+      for (i = 0; i < list.length; i++) {
+        m = this.MeasureChar(list[i])
+        this.m_ctx.fillText(
+          CCanvasFont_CharString(list[i]),
+          (i % cols) * strideX + efx - m.a,
+          ((i / cols) | 0) * strideY + this.m_iAscent
+        )
+      }
+
+      this.m_GlyphPixels = this.m_ctx.getImageData(0, 0, w, h).data
+      this.m_iGlyphPixelsW = w
+      this.m_GlyphCells = cells
+      this.m_iGlyphCols = cols
+      this.m_iGlyphStrideX = strideX
+      this.m_iGlyphStrideY = strideY
+      this.m_iGlyphCellW = sz.w
+      this.m_iGlyphCellH = sz.h
+
+      // back to the size of one glyph, as GetCharRGBA leaves it
+      this.SetCanvasSize(sz.w, sz.h)
+    }
+
+    // JS: CBaseFont::UploadGlyphsForRanges, with the characters of the ranges
+    // known to GetCharRGBA, which takes their glyphs from DrawGlyphs
+    CCanvasFont.prototype.UploadGlyphsForRanges = function (range, rangeSize) {
+      var i
+      var j
+
+      this.m_Measures = {}
+      this.m_GlyphChars = []
+      for (i = 0; i < rangeSize; i++) {
+        for (j = 0; j < range[i].Length(); j++) {
+          this.m_GlyphChars.push(range[i].Character(j))
+        }
+      }
+      this.m_iGlyphNext = 0
+
+      CBaseFont.prototype.UploadGlyphsForRanges.call(this, range, rangeSize)
+
+      this.m_Measures = null
+      this.m_GlyphChars = null
+      this.m_GlyphCells = null
+      this.m_GlyphPixels = null
     }
 
     //### menu/font/FontManager.js ################################################
@@ -64850,75 +65865,98 @@
         Math.abs(scale - CFontManager_VidInit_prevScale) > 0.1
       ) {
         this.DeleteAllFonts()
-        uiStatic.hDefaultFont = new CFontBuilder(
-          DEFAULT_MENUFONT,
-          UI_MED_CHAR_HEIGHT * scale,
-          DEFAULT_WEIGHT
-        )
-          .SetHandleNum(QM_DEFAULTFONT)
-          .Create()
-        uiStatic.hSmallFont = new CFontBuilder(
-          DEFAULT_MENUFONT,
-          UI_SMALL_CHAR_HEIGHT * scale,
-          DEFAULT_WEIGHT
-        )
-          .SetHandleNum(QM_SMALLFONT)
-          .Create()
-        uiStatic.hSmallerFont = new CFontBuilder(
-          DEFAULT_MENUFONT,
-          UI_SMALLER_CHAR_HEIGHT * scale,
-          DEFAULT_WEIGHT
-        )
-          .SetHandleNum(QM_SMALLERFONT)
-          .Create()
-        uiStatic.hTinyFont = new CFontBuilder(
-          DEFAULT_MENUFONT,
-          UI_TINY_CHAR_HEIGHT * scale,
-          DEFAULT_WEIGHT
-        )
-          .SetHandleNum(QM_TINYFONT)
-          .Create()
-        uiStatic.hBigFont = new CFontBuilder(
-          DEFAULT_MENUFONT,
-          UI_BIG_CHAR_HEIGHT * scale,
-          DEFAULT_WEIGHT
-        )
-          .SetHandleNum(QM_BIGFONT)
-          .Create()
-        uiStatic.hBoldFont = new CFontBuilder(
-          DEFAULT_MENUFONT,
-          UI_MED_CHAR_HEIGHT * scale,
-          1000
-        )
-          .SetHandleNum(QM_BOLDFONT)
-          .Create()
 
+        // JS: during the start of the engine each font is made in a step of its
+        // own, one after the other (EngFuncs.WebStartNext): the nine took 0.14 s
+        // together. After the start they are made at once, as C.
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hDefaultFont = new CFontBuilder(
+            DEFAULT_MENUFONT,
+            UI_MED_CHAR_HEIGHT * scale,
+            DEFAULT_WEIGHT
+          )
+            .SetHandleNum(QM_DEFAULTFONT)
+            .Create()
+        })
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hSmallFont = new CFontBuilder(
+            DEFAULT_MENUFONT,
+            UI_SMALL_CHAR_HEIGHT * scale,
+            DEFAULT_WEIGHT
+          )
+            .SetHandleNum(QM_SMALLFONT)
+            .Create()
+        })
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hSmallerFont = new CFontBuilder(
+            DEFAULT_MENUFONT,
+            UI_SMALLER_CHAR_HEIGHT * scale,
+            DEFAULT_WEIGHT
+          )
+            .SetHandleNum(QM_SMALLERFONT)
+            .Create()
+        })
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hTinyFont = new CFontBuilder(
+            DEFAULT_MENUFONT,
+            UI_TINY_CHAR_HEIGHT * scale,
+            DEFAULT_WEIGHT
+          )
+            .SetHandleNum(QM_TINYFONT)
+            .Create()
+        })
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hBigFont = new CFontBuilder(
+            DEFAULT_MENUFONT,
+            UI_BIG_CHAR_HEIGHT * scale,
+            DEFAULT_WEIGHT
+          )
+            .SetHandleNum(QM_BIGFONT)
+            .Create()
+        })
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hBoldFont = new CFontBuilder(
+            DEFAULT_MENUFONT,
+            UI_MED_CHAR_HEIGHT * scale,
+            1000
+          )
+            .SetHandleNum(QM_BOLDFONT)
+            .Create()
+        })
+
+        // JS: tested when the steps are made (the fonts do not change it)
         if (!uiStatic.lowmemory) {
-          uiStatic.hLightBlur = new CFontBuilder(
-            DEFAULT_MENUFONT,
-            UI_MED_CHAR_HEIGHT * scale,
-            DEFAULT_WEIGHT
-          )
-            .SetBlurParams(2 * scale, 1.25)
-            .Create()
+          EngFuncs.WebStartNext(function () {
+            uiStatic.hLightBlur = new CFontBuilder(
+              DEFAULT_MENUFONT,
+              UI_MED_CHAR_HEIGHT * scale,
+              DEFAULT_WEIGHT
+            )
+              .SetBlurParams(2 * scale, 1.25)
+              .Create()
+          })
 
-          uiStatic.hHeavyBlur = new CFontBuilder(
-            DEFAULT_MENUFONT,
-            UI_MED_CHAR_HEIGHT * scale,
-            DEFAULT_WEIGHT
-          )
-            .SetBlurParams(8 * scale, 2.0)
-            .Create()
+          EngFuncs.WebStartNext(function () {
+            uiStatic.hHeavyBlur = new CFontBuilder(
+              DEFAULT_MENUFONT,
+              UI_MED_CHAR_HEIGHT * scale,
+              DEFAULT_WEIGHT
+            )
+              .SetBlurParams(8 * scale, 2.0)
+              .Create()
+          })
         }
 
-        uiStatic.hConsoleFont = new CFontBuilder(
-          DEFAULT_CONFONT,
-          UI_CONSOLE_CHAR_HEIGHT * scale,
-          500
-        )
-          .SetOutlineSize()
-          .Create()
-        CFontManager_VidInit_prevScale = scale
+        EngFuncs.WebStartNext(function () {
+          uiStatic.hConsoleFont = new CFontBuilder(
+            DEFAULT_CONFONT,
+            UI_CONSOLE_CHAR_HEIGHT * scale,
+            500
+          )
+            .SetOutlineSize()
+            .Create()
+          CFontManager_VidInit_prevScale = scale
+        })
       }
     }
 
@@ -68432,20 +69470,25 @@
       // VidInit FontManager
       g_FontMgr.VidInit()
 
-      // load button sounds
-      UI_LoadSounds()
+      // JS: the rest runs after the fonts, which CFontManager::VidInit makes in
+      // steps of their own during the start of the engine (EngFuncs.WebStartNext:
+      // at once after the start)
+      EngFuncs.WebStartNext(function () {
+        // load button sounds
+        UI_LoadSounds()
 
-      // init global background, root windows don't have background anymore
-      if (!uiStatic.background) {
-        uiStatic.background = new CMenuBackgroundBitmap()
-      }
-      uiStatic.background.VidInit()
+        // init global background, root windows don't have background anymore
+        if (!uiStatic.background) {
+          uiStatic.background = new CMenuBackgroundBitmap()
+        }
+        uiStatic.background.VidInit()
 
-      uiStatic.menu.VidInit(UI_VidInit_calledOnce)
+        uiStatic.menu.VidInit(UI_VidInit_calledOnce)
 
-      if (!UI_VidInit_calledOnce) {
-        UI_VidInit_calledOnce = true
-      }
+        if (!UI_VidInit_calledOnce) {
+          UI_VidInit_calledOnce = true
+        }
+      })
 
       return 1
     }
@@ -299794,7 +300837,10 @@
         return false
       }
 
-      SCR_Init()
+      // JS: a step of the start of its own (Host_StartNext, host.js): the fonts
+      // of the menu (UI_VidInit) take long. R_Init is the last call of VID_Init,
+      // and CL_Init goes on in a step after this one.
+      Host_StartNext(SCR_Init)
 
       return true
     }
@@ -318258,8 +319304,6 @@
     ====================
     */
     function CL_Init() {
-      var libpath
-
       if (host.type === HOST_DEDICATED) {
         return // nothing running on the client
       }
@@ -318267,6 +319311,15 @@
       CL_InitLocal()
 
       VID_Init() // init video
+
+      // JS: the rest runs as a step of the start of its own, after the one of
+      // SCR_Init that R_Init adds (Host_StartNext, host.js)
+      Host_StartNext(CL_InitAfterVideo)
+    }
+
+    // JS only: the rest of CL_Init
+    function CL_InitAfterVideo() {
+      var libpath
 
       // unreliable buffer. unsed for unreliable commands and voice stream
       MSG_Init(
@@ -320915,6 +321968,8 @@
     ==================
     */
     function SCR_VidInit() {
+      var added // JS: Host_StartAdded before the VidInit of the menu
+
       if (!ref.initialized) {
         // don't call VidInit too soon
         return
@@ -320943,9 +321998,18 @@
       CL_ClearSpriteTextures() // now all hud sprites are invalid
 
       // vid_state has changed
+      added = Host_StartAdded()
       if (gameui.hInstance) {
         gameui.dllFuncs.pfnVidInit()
       }
+
+      // JS: the rest after the steps the menu added for its fonts, if any
+      // (Host_StartAfter)
+      Host_StartAfter(added, SCR_VidInitAfterMenu)
+    }
+
+    // JS only: the rest of SCR_VidInit, after the VidInit of the menu
+    function SCR_VidInitAfterMenu() {
       if (clgame.hInstance) {
         clgame.dllFuncs.pfnVidInit()
       }
@@ -320961,6 +322025,8 @@
     ==================
     */
     function SCR_Init() {
+      var added // JS: Host_StartAdded before SCR_VidInit
+
       if (scr_init) {
         return
       }
@@ -320998,7 +322064,16 @@
         host.allow_console = true // we need console, because menu is missing
       }
 
+      added = Host_StartAdded()
       SCR_VidInit()
+
+      // JS: the rest after the steps SCR_VidInit added (the fonts of the menu),
+      // if any (Host_StartAfter)
+      Host_StartAfter(added, SCR_InitAfterVidInit)
+    }
+
+    // JS only: the rest of SCR_Init, after SCR_VidInit
+    function SCR_InitAfterVidInit() {
       SCR_LoadCreditsFont()
       SCR_RegisterTextures()
       SCR_InstallParticlePalette()
@@ -327522,6 +328597,7 @@
       var linedelta
       var src
       var dst
+      var rowsize
 
       if (loaded) {
         loaded[0] = false
@@ -327611,11 +328687,25 @@
 
         // cut block from source
         for (y = yl; y < yh; y++) {
-          for (x = xl; x < xh; x++) {
-            for (j = 0; j < 4; j++) {
-              temp.buffer[dst] = pix.buffer[src]
-              dst = dst + 1
-              src = src + 1
+          // JS: a row that lies inside both buffers is copied with one set():
+          // the same bytes as the loop, which copies the others
+          rowsize = (xh - xl) * 4
+          if (
+            rowsize > 0 &&
+            src >= 0 &&
+            src + rowsize <= pix.buffer.length &&
+            dst + rowsize <= temp.buffer.length
+          ) {
+            temp.buffer.set(pix.buffer.subarray(src, src + rowsize), dst)
+            dst = dst + rowsize
+            src = src + rowsize
+          } else {
+            for (x = xl; x < xh; x++) {
+              for (j = 0; j < 4; j++) {
+                temp.buffer[dst] = pix.buffer[src]
+                dst = dst + 1
+                src = src + 1
+              }
             }
           }
           src = src + linedelta
@@ -332178,6 +333268,7 @@
       f.pfnSetTextInputBuffer = pfnSetTextInputBuffer
       f.pfnPIC_Bind = pfnPIC_Bind
       f.pTriAPI = gTriApi
+      f.pfnWebStartNext = Host_StartNext // JS only
       return f
     }
 
@@ -338358,6 +339449,22 @@
       }
 
       if (cls.state !== ca_disconnected) {
+        // JS: when the resource list of the connection is the last thing the
+        // client reads in this frame, what follows (the precache, the
+        // consistency list and the answer to the server) waits for the end of
+        // the frame, and then runs in pieces before the next frame
+        // (CL_WebPrecacheRun)
+        if (initialize && done_downloading && CL_WebPrecacheMayWait()) {
+          cl_webprecache = {
+            msg: msg,
+            step: 0,
+            md5: new Uint8Array(16), // the md5 of CL_SendConsistencyInfo
+            pos: 0, // the pos of CL_SendConsistencyInfo
+            item: 0, // the next item of the consistency list
+          }
+          return
+        }
+
         if (done_downloading && CL_PrecacheResources()) {
           CL_RegisterResources(msg, cls.net_protocol)
         }
@@ -338365,6 +339472,131 @@
         Netchan_CreateFragments(cls.netchan, msg)
         Netchan_FragSend(cls.netchan)
       }
+    }
+
+    // JS only: the client's map load in pieces. In C the precache of the
+    // resource list, the consistency list and the answer to the server run in
+    // the frame that reads the list, for half a second on de_dust2 (the browser
+    // waits as long to draw or take an event). Here they wait for the end of
+    // that frame (the rest of the frame neither reads nor changes what they do:
+    // the client waits for them in ca_validate, without entities, prediction or
+    // sounds, and its screen shows the console of the loading), and then
+    // Host_MainLoopFrame runs them in place of the frames that follow, a few
+    // steps at each refresh (CL_WEB_PRECACHE_TIME), in the order of C. No frame
+    // of the engine (client or server) runs until they are done, the clock
+    // goes on as in a long frame, and the screen keeps the picture of the
+    // frame, so the engine, the server and the player see a frame that takes
+    // long, as in C. false runs them in the frame, as C does.
+    var CL_WEB_PRECACHE = true
+    var CL_WEB_PRECACHE_TIME = 15 // milliseconds of steps at a refresh
+    var cl_webprecache = null // what waits to run, or null
+
+    // JS only: whether the rest of CL_BatchResourceRequest may wait for the end
+    // of the frame: the resource list is the last message of the packet, no
+    // packet or fragment waits to be read after it in this frame, and no demo is
+    // played or recorded (the frame would read or write more messages first)
+    function CL_WebPrecacheMayWait() {
+      var loop = net.loopbacks[NS_CLIENT]
+
+      return (
+        CL_WEB_PRECACHE &&
+        cls.state === ca_validate &&
+        !cls.demoplayback &&
+        !cls.demorecording &&
+        !MSG_CheckOverflow(net_message) &&
+        MSG_GetNumBitsLeft(net_message) < 8 &&
+        !Netchan_IncomingReady(cls.netchan) &&
+        loop.get >= loop.send &&
+        net.fakelag <= 0.0
+      )
+    }
+
+    // JS only: whether something waits to run
+    function CL_WebPrecacheWaits() {
+      return cl_webprecache !== null
+    }
+
+    // JS only: runs steps of what waits (Host_MainLoopFrame, in place of a
+    // frame), for CL_WEB_PRECACHE_TIME, as COM_Frame runs a frame: a
+    // Host_Error ends it as it ends the frame of C. Returns false when nothing
+    // waits.
+    function CL_WebPrecacheRun() {
+      var start
+
+      if (!cl_webprecache) {
+        return false
+      }
+
+      start = Sys_BrowserNow()
+      g_inframe = true
+
+      try {
+        do {
+          CL_WebPrecacheStep(cl_webprecache)
+        } while (cl_webprecache && Sys_BrowserNow() - start < CL_WEB_PRECACHE_TIME)
+      } catch (e) {
+        cl_webprecache = null
+        g_inframe = false
+
+        if (e instanceof host_jump_t && e.target === HOST_JUMP_FRAME) {
+          return true
+        }
+        throw e
+      }
+
+      g_inframe = false
+      return true
+    }
+
+    // JS only: one step of the rest of CL_BatchResourceRequest, in the order of
+    // C: CL_PrecacheResources, CL_RegisterResources (with
+    // CL_SendConsistencyInfo, an item of the list at each step), and the answer
+    function CL_WebPrecacheStep(job) {
+      var proto = cls.net_protocol
+
+      switch (job.step) {
+        case 0:
+          if (CL_PrecacheResources()) {
+            job.step = 1
+          } else {
+            CL_WebPrecacheSend(job)
+          }
+          break
+        case 1:
+          // CL_RegisterResources up to the list
+          if (cls.dl.custom || (cls.signon === SIGNONS && cls.state === ca_active)) {
+            cls.dl.custom = false
+            CL_WebPrecacheSend(job)
+          } else if (!cls.demoplayback && cl.need_force_consistency_response) {
+            job.pos = CL_SendConsistencyBegin(job.msg, proto)
+            job.step = 2
+          } else {
+            job.step = 3
+          }
+          break
+        case 2:
+          if (job.item < cl.num_consistency) {
+            CL_SendConsistencyItems(job.msg, job.md5, job.item, job.item + 1)
+            job.item = job.item + 1
+          }
+
+          if (job.item >= cl.num_consistency) {
+            CL_SendConsistencyEnd(job.msg, proto, job.pos)
+            job.step = 3
+          }
+          break
+        default:
+          CL_RegisterResourcesEnd(job.msg, proto)
+          CL_WebPrecacheSend(job)
+          break
+      }
+    }
+
+    // JS only: the end of CL_BatchResourceRequest, the answer to the server
+    function CL_WebPrecacheSend(job) {
+      cl_webprecache = null
+      Netchan_CreateFragments(cls.netchan, job.msg)
+      Netchan_FragSend(cls.netchan)
     }
 
     function CL_EstimateNeededResources() {
@@ -339588,19 +340820,23 @@
     function CL_SendConsistencyInfo(msg, proto) {
       var md5 = new Uint8Array(16)
       var pos
-      var i
-      var have_file
-      var user_changed_diskfile
-      var mins
-      var maxs
-      var filename
-      var pc
-      var crcFile
-      var len
 
       if (!cl.need_force_consistency_response) {
         return
       }
+
+      // JS: the rest of C is in three parts, so that the client's map load in
+      // pieces (CL_WebPrecacheStep) can send an item of the list at a time:
+      // what comes before the loop over the list, the loop, and what follows it
+      pos = CL_SendConsistencyBegin(msg, proto)
+      CL_SendConsistencyItems(msg, md5, 0, cl.num_consistency)
+      CL_SendConsistencyEnd(msg, proto, pos)
+    }
+
+    // JS only: CL_SendConsistencyInfo before its loop; returns pos
+    function CL_SendConsistencyBegin(msg, proto) {
+      var pos
+
       cl.need_force_consistency_response = false
 
       MSG_BeginClientCmd(msg, clc_fileconsistency)
@@ -339612,7 +340848,23 @@
 
       FS_AllowDirectPaths(true)
 
-      for (i = 0; i < cl.num_consistency; i++) {
+      return pos
+    }
+
+    // JS only: the loop of CL_SendConsistencyInfo, over the items first to
+    // last - 1 (md5 is the one of CL_SendConsistencyInfo, kept from item to
+    // item)
+    function CL_SendConsistencyItems(msg, md5, first, last) {
+      var i
+      var have_file
+      var user_changed_diskfile
+      var mins
+      var maxs
+      var filename
+      var pc
+      var crcFile
+
+      for (i = first; i < last; i++) {
         have_file = true
         user_changed_diskfile = false
         mins = [0, 0, 0]
@@ -339692,6 +340944,11 @@
             break
         }
       }
+    }
+
+    // JS only: CL_SendConsistencyInfo after its loop
+    function CL_SendConsistencyEnd(msg, proto, pos) {
+      var len
 
       FS_AllowDirectPaths(false)
 
@@ -339758,11 +341015,6 @@
     ==================
     */
     function CL_RegisterResources(msg, proto) {
-      var mod
-      var i
-      var crc
-      var cview
-
       if (cls.dl.custom || (cls.signon === SIGNONS && cls.state === ca_active)) {
         cls.dl.custom = false
         return
@@ -339771,6 +341023,18 @@
       if (!cls.demoplayback) {
         CL_SendConsistencyInfo(msg, proto)
       }
+
+      // JS: the rest is CL_RegisterResourcesEnd, which the client's map load in
+      // pieces (CL_WebPrecacheStep) runs after the last item of the list
+      CL_RegisterResourcesEnd(msg, proto)
+    }
+
+    // JS only: CL_RegisterResources after CL_SendConsistencyInfo
+    function CL_RegisterResourcesEnd(msg, proto) {
+      var mod
+      var i
+      var crc
+      var cview
 
       // All done precaching.
       cl.worldmodel = CL_ModelHandle(1) // get world pointer
@@ -349035,6 +350299,7 @@
       var samples
       var hdr_size
       var count
+      var words
       var i
       var crc
 
@@ -349230,7 +350495,14 @@
       if (sound.width === 1) {
         // JS: the signed char of C is kept as its byte
         count = sound.samples * sound.channels
-        for (i = 0; i < count; i++) {
+        // JS: (b - 128) & 0xff is b ^ 0x80, so the bytes are changed four at
+        // a time through a Uint32Array over sound.wav (which starts its
+        // buffer and has count bytes), and the last ones one by one
+        words = new Uint32Array(sound.wav.buffer, 0, count >> 2)
+        for (i = 0; i < words.length; i++) {
+          words[i] = words[i] ^ 0x80808080
+        }
+        for (i = words.length * 4; i < count; i++) {
           sound.wav[i] = (sound.wav[i] - 128) & 0xff
         }
       }
@@ -355945,7 +357217,14 @@
       var GetFSAPI
       var pFI = [null]
 
-      fs_hInstance = COM_LoadLibrary(name, false, true)
+      // JS: the browser layer may have loaded the library before Host_Main
+      // (FS_WebPreload)
+      if (fs_web_hInstance) {
+        fs_hInstance = fs_web_hInstance
+        fs_web_hInstance = null
+      } else {
+        fs_hInstance = COM_LoadLibrary(name, false, true)
+      }
 
       if (!fs_hInstance) {
         Sys_Error(
@@ -356000,6 +357279,53 @@
 
       Con_DPrintf("%s: filesystem_stdio successfully loaded\n", "FS_LoadProgs")
       return true
+    }
+
+    // JS only: the library and the API of FS_WebPreload
+    var fs_web_hInstance = null
+    var fs_web_api = null
+
+    /*
+    ================
+    FS_WebPreload
+
+    JS only: the browser layer calls it before Host_Main, while the page shows
+    that the game is loading (Browser_Preload). The filesystem library (that
+    FS_LoadProgs then takes) mounts the zip and queues its WADs (WebPreload),
+    and FS_WebPreloadStep inflates them a step at a time, so that W_Open
+    finds them in the cache: inflated in the task of Host_Main, they made it
+    0.4 seconds longer.
+    ================
+    */
+    function FS_WebPreload(zipdata) {
+      var GetFSAPI
+
+      fs_web_hInstance = COM_LoadLibrary(FILESYSTEM_STDIO_DLL(), false, true)
+      GetFSAPI = COM_GetProcAddress(fs_web_hInstance, GET_FS_API)
+      if (!GetFSAPI) {
+        fs_web_hInstance = null // FS_LoadProgs fails as it would
+        return
+      }
+
+      // without the functions of the engine, which is not running yet
+      fs_web_api = new fs_api_t()
+      if (GetFSAPI(FS_API_VERSION, fs_web_api, [null], null) !== FS_API_VERSION) {
+        fs_web_hInstance = null
+        fs_web_api = null
+        return
+      }
+
+      fs_web_api.WebPreload(zipdata)
+    }
+
+    // JS only: inflates the WADs of FS_WebPreload for about ms milliseconds;
+    // true while some are left
+    function FS_WebPreloadStep(ms) {
+      if (fs_web_api && fs_web_api.WebPrefetchStep(ms)) {
+        return true
+      }
+      fs_web_api = null
+      return false
     }
 
     // JS: returns the directory, or null where C returns false. There is no
@@ -356314,12 +357640,14 @@
     */
 
     // JS: the start of the engine in the browser. C's Host_Main initializes and
-    // loops on COM_Frame until the engine quits. Here Host_Main does everything
-    // up to the loop and returns; the JS-only Host_MainLoopFrame runs one pass
-    // of the loop and returns false once the engine quit (the platform layer
-    // calls it from requestAnimationFrame). C's setjmp/longjmp and _exit are
-    // exceptions (host_jump_t): Host_ExitInMain throws HOST_JUMP_MAIN, that
-    // Host_Main and Host_MainLoopFrame catch; Host_AbortCurrentFrame
+    // loops on COM_Frame until the engine quits. Here the initialization runs in
+    // steps (see Host_StartNext): Host_Main runs the first one and returns, the
+    // JS-only Host_MainContinue runs each next one, and the JS-only
+    // Host_MainLoopFrame runs one pass of the loop and returns false once the
+    // engine quit (the platform layer calls them from setTimeout and
+    // requestAnimationFrame). C's setjmp/longjmp and _exit are exceptions
+    // (host_jump_t): Host_ExitInMain throws HOST_JUMP_MAIN, that Host_Main,
+    // Host_MainContinue and Host_MainLoopFrame catch; Host_AbortCurrentFrame
     // (host_state.js) throws HOST_JUMP_FRAME, that COM_Frame catches. Any other
     // exception (a bug) marks the engine crashed and goes on up.
 
@@ -357623,18 +358951,82 @@
     // JS: the static local of Host_Main (the time of the last pass of the loop)
     var Host_Main_oldtime = 0
 
+    // JS: the initialization of Host_Main runs in steps, and the platform layer
+    // runs each one in a task of its own of the browser (host_browser.js), so
+    // that the page is never blocked for long (it took 0.7 s in one task). A
+    // step is a call of the C code: Host_StartNext(fn) makes the call fn a step
+    // of its own, and the function that calls it leaves the rest of its work to
+    // the steps after it (Host_MainInit, CL_Init; R_Init calls it last). So the
+    // C calls run in their order and see the same state, and nothing of the
+    // engine runs between two steps: the frames start after the last one, and
+    // the events of the page are not for the engine until then.
+    var host_start_steps = [] // the steps not run yet, in order
+    var host_start_added = null // the steps added by the step that runs, or null
+
+    // JS: Host_Main and Host_MainContinue return it while steps remain
+    var HOST_MAIN_PENDING = -1
+
+    // JS only: fn runs as a step of its own, after the step that runs now and
+    // the steps it added before, and before the steps that were waiting. When
+    // no step runs (after the start), fn runs at once, as in C.
+    function Host_StartNext(fn) {
+      if (host_start_added === null) {
+        fn()
+        return
+      }
+
+      host_start_added.push(fn)
+    }
+
+    // JS only: the number of steps the step that runs has added (0 when no step
+    // runs). A function reads it before a call that may add steps, and gives it
+    // to Host_StartAfter with the rest of its work: the rest runs at once when
+    // the call added none, or as a step after the ones it added, as C runs it
+    // after the call (SCR_Init, SCR_VidInit: the menu makes its fonts in steps).
+    function Host_StartAdded() {
+      return host_start_added === null ? 0 : host_start_added.length
+    }
+
+    function Host_StartAfter(added, fn) {
+      if (Host_StartAdded() > added) {
+        Host_StartNext(fn)
+      } else {
+        fn()
+      }
+    }
+
     /*
     =================
     Host_Main
     =================
     */
     // JS: setjmp( return_from_main_buf ) is a try/catch of the exit exception.
-    // Returns after the initialization (0), or C's error_on_exit when the engine
+    // Runs the first step of the initialization (see Host_StartNext) and
+    // returns HOST_MAIN_PENDING while steps remain (Host_MainContinue runs
+    // them), 0 after the initialization, or C's error_on_exit when the engine
     // quit during it; the loop is Host_MainLoopFrame.
     function Host_Main(argc, argv, progname, bChangeGame, pChangeGame) {
-      try {
+      // JS: the first step
+      function Host_MainFirstStep() {
         Host_MainInit(argc, argv, progname, bChangeGame, pChangeGame)
+      }
+
+      host_start_steps = [Host_MainFirstStep]
+
+      return Host_MainContinue()
+    }
+
+    // JS only: runs the next step of the initialization; returns as Host_Main
+    function Host_MainContinue() {
+      var step = host_start_steps.shift()
+
+      host_start_added = []
+
+      try {
+        step()
       } catch (e) {
+        host_start_steps = []
+        host_start_added = null
         if (e instanceof host_jump_t && e.target === HOST_JUMP_MAIN) {
           host_exited = true
           return error_on_exit
@@ -357643,18 +359035,39 @@
         throw e
       }
 
-      return 0
+      host_start_steps = host_start_added.concat(host_start_steps)
+      host_start_added = null
+
+      return host_start_steps.length > 0 ? HOST_MAIN_PENDING : 0
     }
 
-    // JS: the body of C's Host_Main up to its loop
+    // JS: the locals of C's Host_Main that its later steps use
+    var Host_MainInit_progname = ""
+    var Host_MainInit_pChangeGame = null
+    var Host_MainInit_exename = ""
+
+    // JS: the body of C's Host_Main up to its loop, in steps (Host_StartNext):
+    // Host_MainInit, Host_MainInitVars, CL_Init and Host_MainInitPost
     function Host_MainInit(argc, argv, progname, bChangeGame, pChangeGame) {
       var exename
-      var demoname
 
       host_exited = false
       host.starttime = Platform_DoubleTime()
 
       exename = Host_InitCommon(argc, argv, progname, bChangeGame, MAX_STRING)
+
+      // JS: the rest of C's Host_Main, in steps of its own
+      Host_MainInit_progname = progname
+      Host_MainInit_pChangeGame = pChangeGame
+      Host_MainInit_exename = exename
+      Host_StartNext(Host_MainInitVars)
+      Host_StartNext(CL_Init)
+      Host_StartNext(Host_MainInitPost)
+    }
+
+    // JS only: C's Host_Main after Host_InitCommon, up to SV_Init
+    function Host_MainInitVars() {
+      var pChangeGame = Host_MainInit_pChangeGame
 
       // init commands and vars
       if (host_developer.value >= DEV_EXTENDED) {
@@ -357765,7 +359178,14 @@
       }
 
       SV_Init()
-      CL_Init()
+      // JS: CL_Init is the next step (Host_MainInit)
+    }
+
+    // JS only: C's Host_Main after CL_Init, up to its loop
+    function Host_MainInitPost() {
+      var progname = Host_MainInit_progname
+      var exename = Host_MainInit_exename
+      var demoname
 
       HTTP_Init()
       SoundList_Init()
@@ -357872,9 +359292,15 @@
       }
 
       try {
-        newtime = Platform_DoubleTime()
-        COM_Frame(newtime - Host_Main_oldtime)
-        Host_Main_oldtime = newtime
+        // JS only: the client's map load in pieces (CL_WebPrecacheRun,
+        // cl_parse.js): a piece runs in place of a frame, and the first one at
+        // once after the frame that left it
+        if (!CL_WebPrecacheRun()) {
+          newtime = Platform_DoubleTime()
+          COM_Frame(newtime - Host_Main_oldtime)
+          Host_Main_oldtime = newtime
+          CL_WebPrecacheRun()
+        }
       } catch (e) {
         if (e instanceof host_jump_t && e.target === HOST_JUMP_MAIN) {
           host_exited = true
@@ -358146,6 +359572,32 @@
       throw new host_jump_t(HOST_JUMP_FRAME)
     }
 
+    // JS only: the load of a new map (STATE_LOAD_LEVEL) runs in steps
+    // (SV_ExecLoadLevel), so that no pass of the main loop blocks the page for
+    // long: a pass runs one step (a step that works through a list stops when
+    // the pass took COM_LOAD_SLICE), and the load goes on at the next pass. A
+    // pass does not go on with the next step when one ends early: two steps
+    // together would take too long. No C code runs between two steps (the
+    // passes of the load run no Host_RunFrame: no events, no commands, no
+    // client, no sound, nothing drawn, and the screen keeps the last frame; the
+    // events of the page wait in their queue), so the C code runs in its order
+    // and sees what it sees in C, where the whole load is one pass. The frame
+    // that follows the load gets the time of the pass that started it, and the
+    // frame after it the time of the passes that went on with it, as in C.
+    var com_loadstep = 0 // the next step of the load, 0 when no load runs
+    var com_loadtime = 0.0 // the time of the pass that started the load
+    var com_latertime = 0.0 // the time of the passes that went on with it
+    var com_passstart = 0 // milliseconds (Sys_BrowserNow) when the pass started
+
+    // milliseconds: a step of a load that works through a list goes on while the
+    // pass took less (below the 50 ms of a long task of the browser)
+    var COM_LOAD_SLICE = 30
+
+    // JS only: whether this pass of the main loop took its slice of a load
+    function COM_LoadSliceDone() {
+      return Sys_BrowserNow() - com_passstart >= COM_LOAD_SLICE
+    }
+
     // JS: the body of COM_Frame (after its setjmp)
     function COM_RunFrame(time) {
       var loopCount = 0
@@ -358153,13 +359605,32 @@
 
       g_inframe = true
 
+      // JS: the time of the passes of a load (see com_loadstep)
+      com_passstart = Sys_BrowserNow()
+      if (com_loadstep) {
+        com_latertime = com_latertime + time
+        time = com_loadtime
+      } else if (com_latertime) {
+        time = time + com_latertime
+        com_latertime = 0.0
+      }
+
       while (1) {
         oldState = GameState.curstate
 
         // execute the current state (and transition to the next state if not in STATE_RUNFRAME)
         switch (GameState.curstate) {
           case STATE_LOAD_LEVEL:
-            SV_ExecLoadLevel()
+            // JS: the steps of the load, then the pass ends without changing
+            // the state until the last one (see com_loadstep)
+            if (!com_loadstep) {
+              com_loadtime = time
+            }
+            com_loadstep = SV_ExecLoadLevel(com_loadstep)
+            if (com_loadstep) {
+              g_inframe = false
+              return
+            }
             Host_SetState(STATE_RUNFRAME, true)
             break
           case STATE_LOAD_GAME:
@@ -358199,6 +359670,12 @@
       } catch (e) {
         if (e instanceof host_jump_t && e.target === HOST_JUMP_FRAME) {
           g_inframe = false
+          // JS: a load that stopped here starts again from its first step, as
+          // C runs SV_ExecLoadLevel again (see com_loadstep), and no world load
+          // waits for its end (see mod_worldrest)
+          com_loadstep = 0
+          mod_worldsteps = false
+          mod_worldrest = null
           return
         }
         throw e
@@ -358654,6 +360131,139 @@
       return buf
     }
 
+    // JS only: the loop of Image_LoadBMP for 8-bit pixels made RGBA, for
+    // speed (the overview maps are 1024x768). Each entry of the palette is
+    // one word of Image_LoadBMP8_pal (the bytes red, green, blue, alpha, in
+    // the order the loop writes them) and the pixels are written through a
+    // Uint32Array over image.rgba: the same bytes. IMAGE_HAS_COLOR and the
+    // sums of reflectivity are made from the number of pixels of each index:
+    // the same flag and the same sums (of integers, exact in doubles).
+    var Image_LoadBMP8_pal = new Uint32Array(256)
+    var Image_LoadBMP8_palbytes = new Uint8Array(Image_LoadBMP8_pal.buffer)
+    var Image_LoadBMP8_count = new Uint32Array(256)
+
+    function Image_LoadBMP8(
+      buffer,
+      buf_p,
+      columns,
+      rows,
+      padSize,
+      palette,
+      reflectivity
+    ) {
+      var pal = Image_LoadBMP8_pal
+      var palbytes = Image_LoadBMP8_palbytes
+      var count = Image_LoadBMP8_count
+      var rgba = new Uint32Array(
+        image.rgba.buffer,
+        image.rgba.byteOffset,
+        columns * rows
+      )
+      var row
+      var column
+      var pixbuf
+      var palIndex
+      var red
+      var green
+      var blue
+      var i
+
+      for (i = 0; i < 256; i++) {
+        palbytes[i * 4 + 0] = palette[i * 4 + 2]
+        palbytes[i * 4 + 1] = palette[i * 4 + 1]
+        palbytes[i * 4 + 2] = palette[i * 4 + 0]
+        palbytes[i * 4 + 3] = palette[i * 4 + 3]
+        count[i] = 0
+      }
+
+      for (row = rows - 1; row >= 0; row--) {
+        pixbuf = row * columns
+
+        for (column = 0; column < columns; column++) {
+          palIndex = buffer[buf_p]
+          buf_p = buf_p + 1
+          rgba[pixbuf] = pal[palIndex]
+          pixbuf = pixbuf + 1
+          count[palIndex] = count[palIndex] + 1
+        }
+        buf_p = buf_p + padSize
+      }
+
+      for (i = 0; i < 256; i++) {
+        if (count[i] === 0) {
+          continue
+        }
+
+        red = palette[i * 4 + 2]
+        green = palette[i * 4 + 1]
+        blue = palette[i * 4 + 0]
+
+        if (red !== green || green !== blue) {
+          image.flags = image.flags | IMAGE_HAS_COLOR
+        }
+
+        reflectivity[0] = reflectivity[0] + count[i] * red
+        reflectivity[1] = reflectivity[1] + count[i] * green
+        reflectivity[2] = reflectivity[2] + count[i] * blue
+      }
+    }
+
+    // JS only: the loop of Image_LoadBMP for 32-bit pixels, for speed (the
+    // font pictures of the menu), with the flags and the sums in locals: the
+    // same bytes, flags and sums, added in the same order.
+    function Image_LoadBMP32(buffer, buf_p, columns, rows, padSize, reflectivity) {
+      var rgba = image.rgba
+      var row
+      var column
+      var pixbuf
+      var red
+      var green
+      var blue
+      var alpha
+      var has_alpha = false
+      var has_color = false
+      var sum0 = reflectivity[0]
+      var sum1 = reflectivity[1]
+      var sum2 = reflectivity[2]
+
+      for (row = rows - 1; row >= 0; row--) {
+        pixbuf = row * columns * 4
+
+        for (column = 0; column < columns; column++) {
+          blue = buffer[buf_p]
+          green = buffer[buf_p + 1]
+          red = buffer[buf_p + 2]
+          alpha = buffer[buf_p + 3]
+          buf_p = buf_p + 4
+          rgba[pixbuf + 0] = red
+          rgba[pixbuf + 1] = green
+          rgba[pixbuf + 2] = blue
+          rgba[pixbuf + 3] = alpha
+          pixbuf = pixbuf + 4
+          if (alpha !== 255) {
+            has_alpha = true
+          }
+          if (red !== green || green !== blue) {
+            has_color = true
+          }
+          sum0 = sum0 + red
+          sum1 = sum1 + green
+          sum2 = sum2 + blue
+        }
+        buf_p = buf_p + padSize
+      }
+
+      if (has_alpha) {
+        image.flags = image.flags | IMAGE_HAS_ALPHA
+      }
+      if (has_color) {
+        image.flags = image.flags | IMAGE_HAS_COLOR
+      }
+      reflectivity[0] = sum0
+      reflectivity[1] = sum1
+      reflectivity[2] = sum2
+    }
+
     /*
     =============
     Image_LoadBMP
@@ -358686,6 +360296,7 @@
       var k
       var palIndex
       var i
+      var fast = false
 
       if (filesize < BMP_HEADER_SIZE) {
         Con_Reportf(
@@ -358921,7 +360532,19 @@
       image.size = image.width * image.height * bpp
       image.rgba = new Uint8Array(image.size)
 
-      for (row = rows - 1; row >= 0; row--) {
+      // JS: the 8-bit pixels made RGBA and the 32-bit pixels are read by
+      // Image_LoadBMP8 and Image_LoadBMP32, for speed, when the file has all
+      // the bytes they read; then the loop below starts at row -1 and does
+      // nothing. The loop reads the other cases.
+      if (bhdr.bitsPerPixel === 8 && bpp === 4 && buffer.length >= estimatedSize) {
+        Image_LoadBMP8(buffer, buf_p, columns, rows, padSize, palette, reflectivity)
+        fast = true
+      } else if (bhdr.bitsPerPixel === 32 && buffer.length >= estimatedSize) {
+        Image_LoadBMP32(buffer, buf_p, columns, rows, padSize, reflectivity)
+        fast = true
+      }
+
+      for (row = fast ? -1 : rows - 1; row >= 0; row--) {
         pixbuf = row * columns * bpp
 
         for (column = 0; column < columns; column++) {
@@ -372456,6 +374079,18 @@
       return max_offset
     }
 
+    // JS only: the load of the world for SV_ExecLoadLevel runs in two passes of
+    // the main loop (see com_loadstep), so that neither blocks the page for long.
+    // SV_SpawnServer sets mod_worldsteps while it calls Mod_LoadWorld; then
+    // Mod_LoadBmodelLumps stops after Mod_LoadTextures, and it and the functions
+    // that called it (Mod_LoadBrushModel, Mod_LoadModel, Mod_LoadWorld,
+    // SV_SpawnServer) return at once, keeping in mod_worldrest what they need to
+    // go on. At the next pass, SV_ExecLoadLevel runs Mod_LoadWorldEnd and
+    // SV_SpawnServerEnd: the rest of each one, in the order of C. No C code runs
+    // between the two passes, so the code sees what it sees in C.
+    var mod_worldsteps = false
+    var mod_worldrest = null
+
     /*
     =================
     Mod_LoadBmodelLumps
@@ -372463,27 +374098,22 @@
     loading and processing bmodel
     =================
     */
-    // JS: mod_base is the file, a Uint8Array
+    // JS: mod_base is the file, a Uint8Array. Its end (from Mod_LoadVisibility)
+    // is Mod_LoadBmodelLumpsEnd (see mod_worldrest).
     function Mod_LoadBmodelLumps(mod, mod_base, bufferlen, isworld) {
       var v = Mod_DataView(mod_base)
       var header
       var extident
-      var wadvalue // char wadvalue[2048]
-      var len = 0
       var stat_index = 0
       var flags = 0
       var bmod
       var bspx_header_offset
-      var wadlist_warn
-      var ret
-      var s
       var i
 
       // always reset the intermediate struct
       loadstat.clear()
 
       loadstat.name = Q_strncpy(mod.name, 64)
-      wadvalue = ""
 
       // byte-swap BSP header and lump directory from little-endian
       Mod_SwapBSPLumps(mod_base, bufferlen)
@@ -372624,6 +374254,26 @@
       Mod_LoadEdges(mod, bmod)
       Mod_LoadSurfEdges(mod, bmod)
       Mod_LoadTextures(mod, bmod)
+
+      // JS: the world of a load in steps goes on at the next pass (see
+      // mod_worldrest)
+      if (mod_worldsteps && isworld) {
+        mod_worldrest = { mod: mod, bmod: bmod, isworld: isworld }
+        return true
+      }
+
+      return Mod_LoadBmodelLumpsEnd(mod, bmod, isworld)
+    }
+
+    // JS only: the end of Mod_LoadBmodelLumps (see mod_worldrest)
+    function Mod_LoadBmodelLumpsEnd(mod, bmod, isworld) {
+      var wadvalue = "" // char wadvalue[2048]
+      var len = 0
+      var wadlist_warn
+      var ret
+      var s
+      var i
+
       Mod_LoadVisibility(mod, bmod)
       Mod_LoadTexInfo(mod, bmod)
       Mod_LoadSurfaces(mod, bmod)
@@ -372880,6 +374530,17 @@
         return // there were errors
       }
 
+      // JS: a world load in steps goes on at the next pass (see mod_worldrest)
+      if (mod_worldrest) {
+        mod_worldrest.loaded = loaded
+        return
+      }
+
+      Mod_LoadBrushModelEnd(mod, loaded)
+    }
+
+    // JS only: the end of Mod_LoadBrushModel (see mod_worldrest)
+    function Mod_LoadBrushModelEnd(mod, loaded) {
       if (world.loading) {
         worldmodel = mod
       }
@@ -375332,6 +376993,128 @@
       numbones[0] = 0
     }
 
+    // JS only: the shorts that R_StudioCalcBones( k, 0, pbone, panim, NULL,
+    // pos, NULL ) reads from the animation for each frame k of a sequence,
+    // before it scales them by the bone. Mod_StudioComputeBounds passes the
+    // mstudioanim_t of bone 0 for every bone (as C), so these shorts are the
+    // same for all the bones: they are found once per sequence here, not
+    // once per bone and frame (each walk starts at the first frame). For the
+    // frame k and the value i (0 to 2), Mod_StudioAnimValues_v1[3 * k + i]
+    // and Mod_StudioAnimValues_v2[3 * k + i] are the shorts of v1[i] and
+    // v2[i] (0 when panim->offset[i] is 0, the value of the bone alone, and
+    // then Mod_StudioAnimValues_zero[i] is true). The walk is the one of
+    // R_StudioCalcBones. Mod_StudioAnimValues_frames gets the frames whose
+    // shorts differ from those of the frame before (frame 0 first), and the
+    // function returns how many they are: the other frames give every bone
+    // the same point as the frame before them.
+    var Mod_StudioAnimValues_v1 = new Int32Array(0)
+    var Mod_StudioAnimValues_v2 = new Int32Array(0)
+    var Mod_StudioAnimValues_zero = [false, false, false]
+    var Mod_StudioAnimValues_frames = new Int32Array(0)
+
+    function Mod_StudioAnimValues(view, ofs, numframes) {
+      var v1 = Mod_StudioAnimValues_v1
+      var v2 = Mod_StudioAnimValues_v2
+      var frames = Mod_StudioAnimValues_frames
+      var numunique
+      var i
+      var j
+      var k
+      var n
+      var offset
+      var pv // JS: panimvalue, a byte offset in view
+      var valid
+      var total
+
+      if (frames.length < numframes) {
+        v1 = new Int32Array(3 * numframes)
+        v2 = new Int32Array(3 * numframes)
+        frames = new Int32Array(numframes)
+        Mod_StudioAnimValues_v1 = v1
+        Mod_StudioAnimValues_v2 = v2
+        Mod_StudioAnimValues_frames = frames
+      }
+
+      for (i = 0; i < 3; i++) {
+        offset = view.getUint16(ofs + 2 * i, true) // panim->offset[i]
+        Mod_StudioAnimValues_zero[i] = offset === 0
+
+        if (offset === 0) {
+          for (k = 0; k < numframes; k++) {
+            v1[3 * k + i] = v2[3 * k + i] = 0
+          }
+          continue
+        }
+
+        for (k = 0; k < numframes; k++) {
+          pv = ofs + offset
+          j = k
+
+          valid = view.getUint8(pv) // panimvalue->num.valid
+          total = view.getUint8(pv + 1) // panimvalue->num.total
+
+          if (total < valid) {
+            j = 0
+          }
+
+          while (total <= j) {
+            j = j - total
+            pv = pv + 2 * (valid + 1)
+            valid = view.getUint8(pv)
+            total = view.getUint8(pv + 1)
+
+            if (total < valid) {
+              j = 0
+            }
+          }
+
+          if (valid > j) {
+            v1[3 * k + i] = view.getInt16(pv + 2 * (j + 1), true)
+
+            if (valid > j + 1) {
+              v2[3 * k + i] = view.getInt16(pv + 2 * (j + 2), true)
+            } else if (total > j + 1) {
+              v2[3 * k + i] = v1[3 * k + i]
+            } else {
+              v2[3 * k + i] = view.getInt16(pv + 2 * (valid + 2), true)
+            }
+          } else {
+            v1[3 * k + i] = view.getInt16(pv + 2 * valid, true)
+
+            if (total > j + 1) {
+              v2[3 * k + i] = v1[3 * k + i]
+            } else {
+              v2[3 * k + i] = view.getInt16(pv + 2 * (valid + 2), true)
+            }
+          }
+        }
+      }
+
+      numunique = 0
+      for (k = 0; k < numframes; k++) {
+        n = 3 * k
+        if (
+          k === 0 ||
+          v1[n] !== v1[n - 3] ||
+          v1[n + 1] !== v1[n - 2] ||
+          v1[n + 2] !== v1[n - 1] ||
+          v2[n] !== v2[n - 3] ||
+          v2[n + 1] !== v2[n - 2] ||
+          v2[n + 2] !== v2[n - 1]
+        ) {
+          frames[numunique] = k
+          numunique = numunique + 1
+        }
+      }
+
+      return numunique
+    }
+
+    // JS: the floats v1[3] and v2[3] of R_StudioCalcBones, for
+    // Mod_StudioComputeBounds: a Float32Array rounds them as C's floats
+    var Mod_StudioComputeBounds_v1 = new Float32Array(3)
+    var Mod_StudioComputeBounds_v2 = new Float32Array(3)
+
     /*
     ====================
     StudioComputeBounds
@@ -375357,9 +377140,45 @@
       var vert_maxs = [0, 0, 0]
       var vert_count = [0]
       var bone_count = [0]
-      var pos = [0, 0, 0]
       var pverts
-      var vertex = [0, 0, 0] // JS: pverts[k], copied out of the Float32Array
+      var numverts
+      var numframes
+      var pbone
+      var n
+      var v1 = Mod_StudioComputeBounds_v1
+      var v2 = Mod_StudioComputeBounds_v2
+      var a1 = Mod_StudioAnimValues_v1
+      var a2 = Mod_StudioAnimValues_v2
+      var frames = Mod_StudioAnimValues_frames
+      var numunique
+      var f
+      var zero0
+      var zero1
+      var zero2
+      var value0
+      var value1
+      var value2
+      var scale0
+      var scale1
+      var scale2
+      var fadj = 0.0
+      var s = 0
+      var x
+      var y
+      var z
+      var x1
+      var y1
+      var z1
+      var x2
+      var y2
+      var z2
+      var count
+      var min0
+      var min1
+      var min2
+      var max0
+      var max1
+      var max2
 
       vert_count[0] = bone_count[0] = 0
       VectorClear(bone_mins)
@@ -375371,6 +377190,18 @@
       pstudiohdr = buffer
       pbodypart = pstudiohdr.bodyparts
 
+      // JS: Mod_StudioBoundVertex( bone_mins, bone_maxs, &vert_count, pverts[k] )
+      // is written out below, with the bounds and the count in locals (the
+      // same comparisons in the same order as ClearBounds and
+      // AddPointToBounds)
+      count = vert_count[0]
+      min0 = bone_mins[0]
+      min1 = bone_mins[1]
+      min2 = bone_mins[2]
+      max0 = bone_maxs[0]
+      max1 = bone_maxs[1]
+      max2 = bone_maxs[2]
+
       // each body part has nummodels variations so there are as many total variations as there
       // are in a matrix of each part by each other part
       for (i = 0; i < pstudiohdr.numbodyparts; i++) {
@@ -375378,15 +377209,46 @@
 
         for (j = 0; j < pbodypart[i].nummodels; j++) {
           pverts = m_pSubModel[j].verts
+          numverts = m_pSubModel[j].numverts
 
-          for (k = 0; k < m_pSubModel[j].numverts; k++) {
-            vertex[0] = pverts[3 * k]
-            vertex[1] = pverts[3 * k + 1]
-            vertex[2] = pverts[3 * k + 2]
-            Mod_StudioBoundVertex(bone_mins, bone_maxs, vert_count, vertex)
+          for (k = 0; k < numverts; k++) {
+            x = pverts[3 * k]
+            y = pverts[3 * k + 1]
+            z = pverts[3 * k + 2]
+            if (count === 0) {
+              min0 = min1 = min2 = 999999.0
+              max0 = max1 = max2 = -999999.0
+            }
+            if (x < min0) {
+              min0 = x
+            }
+            if (x > max0) {
+              max0 = x
+            }
+            if (y < min1) {
+              min1 = y
+            }
+            if (y > max1) {
+              max1 = y
+            }
+            if (z < min2) {
+              min2 = z
+            }
+            if (z > max2) {
+              max2 = z
+            }
+            count = count + 1
           }
         }
       }
+
+      vert_count[0] = count
+      bone_mins[0] = min0
+      bone_mins[1] = min1
+      bone_mins[2] = min2
+      bone_maxs[0] = max0
+      bone_maxs[1] = max1
+      bone_maxs[2] = max2
 
       pbones = pstudiohdr.bones
       numseq = ignore_sequences ? 1 : pstudiohdr.numseq
@@ -375402,23 +377264,126 @@
         }
 
         panim = pseqdesc.animindex
+        numframes = pseqdesc.numframes
+
+        // JS: R_StudioCalcBones( k, 0, &pbones[j], panim, NULL, pos, NULL ) and
+        // Mod_StudioBoundVertex( vert_mins, vert_maxs, &bone_count, pos ) are
+        // written out below, for speed (about 2 million calls for the player
+        // models at a map load). The shorts of the animation come from
+        // Mod_StudioAnimValues, read as R_StudioCalcBones reads them (only
+        // when it would be called); then the same float operations in the
+        // same order: v1 and v2 rounded to floats, VectorLerp with s 0 when
+        // they differ, ClearBounds and AddPointToBounds on locals. A frame
+        // whose shorts are those of the frame before gives the bone the same
+        // point again, which changes no bound: only the frames of
+        // Mod_StudioAnimValues_frames are computed, and bone_count counts
+        // all of them.
+        numunique = 0
+        if (pstudiohdr.numbones > 0 && numframes > 0) {
+          numunique = Mod_StudioAnimValues(pstudiohdr.view, panim, numframes)
+          a1 = Mod_StudioAnimValues_v1
+          a2 = Mod_StudioAnimValues_v2
+          frames = Mod_StudioAnimValues_frames
+        }
+        zero0 = Mod_StudioAnimValues_zero[0]
+        zero1 = Mod_StudioAnimValues_zero[1]
+        zero2 = Mod_StudioAnimValues_zero[2]
+
+        count = bone_count[0]
+        min0 = vert_mins[0]
+        min1 = vert_mins[1]
+        min2 = vert_mins[2]
+        max0 = vert_maxs[0]
+        max1 = vert_maxs[1]
+        max2 = vert_maxs[2]
 
         for (j = 0; j < pstudiohdr.numbones; j++) {
-          for (k = 0; k < pseqdesc.numframes; k++) {
+          pbone = pbones[j]
+          value0 = pbone.value[0]
+          value1 = pbone.value[1]
+          value2 = pbone.value[2]
+          scale0 = pbone.scale[0]
+          scale1 = pbone.scale[1]
+          scale2 = pbone.scale[2]
+
+          for (f = 0; f < numunique; f++) {
             // JS: as in C, the mstudioanim_t of bone 0 (panim) for every bone
-            R_StudioCalcBones(
-              k,
-              0,
-              pbones[j],
-              pstudiohdr.view,
-              panim,
-              null,
-              pos,
-              null
-            )
-            Mod_StudioBoundVertex(vert_mins, vert_maxs, bone_count, pos)
+            k = frames[f]
+            n = 3 * k
+            if (zero0) {
+              v1[0] = v2[0] = value0 + fadj
+            } else {
+              v1[0] = value0 + a1[n] * scale0 + fadj
+              v2[0] = value0 + a2[n] * scale0 + fadj
+            }
+            if (zero1) {
+              v1[1] = v2[1] = value1 + fadj
+            } else {
+              v1[1] = value1 + a1[n + 1] * scale1 + fadj
+              v2[1] = value1 + a2[n + 1] * scale1 + fadj
+            }
+            if (zero2) {
+              v1[2] = v2[2] = value2 + fadj
+            } else {
+              v1[2] = value2 + a1[n + 2] * scale2 + fadj
+              v2[2] = value2 + a2[n + 2] * scale2 + fadj
+            }
+
+            x1 = v1[0]
+            y1 = v1[1]
+            z1 = v1[2]
+            x2 = v2[0]
+            y2 = v2[1]
+            z2 = v2[2]
+
+            if (!(x1 === x2 && y1 === y2 && z1 === z2)) {
+              x = x1 + s * (x2 - x1)
+              y = y1 + s * (y2 - y1)
+              z = z1 + s * (z2 - z1)
+            } else {
+              x = x1
+              y = y1
+              z = z1
+            }
+
+            if (count === 0) {
+              min0 = min1 = min2 = 999999.0
+              max0 = max1 = max2 = -999999.0
+            }
+            if (x < min0) {
+              min0 = x
+            }
+            if (x > max0) {
+              max0 = x
+            }
+            if (y < min1) {
+              min1 = y
+            }
+            if (y > max1) {
+              max1 = y
+            }
+            if (z < min2) {
+              min2 = z
+            }
+            if (z > max2) {
+              max2 = z
+            }
+            count = count + 1
+          }
+
+          // JS: the frames left out (none when numframes is not above 0)
+          if (numunique > 0) {
+            count = count + (numframes - numunique)
           }
         }
+
+        bone_count[0] = count
+        vert_mins[0] = min0
+        vert_mins[1] = min1
+        vert_mins[2] = min2
+        vert_maxs[0] = max0
+        vert_maxs[1] = max1
+        vert_maxs[2] = max2
 
         Mod_StudioAccumulateBoneVerts(
           bone_mins,
@@ -376266,15 +378231,13 @@
     Loads a model into the cache
     ==================
     */
+    // JS: its end (from the test of loaded) is Mod_LoadModelEnd (see
+    // mod_worldrest)
     function Mod_LoadModel(mod, crash) {
       var tempname
       var length = [0] // JS: fs_offset_t out parameter of FS_LoadFile
       var loaded = [false] // JS: qboolean out parameter of the loaders
-      var loaded2 = false
       var buf
-      var hdr
-      var p
-      var currentCRC
 
       if (!mod) {
         Host_Error("%s: mod == NULL\n", "Mod_LoadModel")
@@ -376345,6 +378308,25 @@
           }
           return null
       }
+
+      // JS: a world load in steps goes on at the next pass (see mod_worldrest)
+      if (mod_worldrest) {
+        mod_worldrest.crash = crash
+        mod_worldrest.tempname = tempname
+        mod_worldrest.length = length
+        mod_worldrest.buf = buf
+        return mod
+      }
+
+      return Mod_LoadModelEnd(mod, crash, tempname, length, loaded, buf)
+    }
+
+    // JS only: the end of Mod_LoadModel (see mod_worldrest)
+    function Mod_LoadModelEnd(mod, crash, tempname, length, loaded, buf) {
+      var loaded2 = false
+      var hdr
+      var p
+      var currentCRC
 
       if (loaded[0]) {
         if (world.loading) {
@@ -376499,9 +378481,39 @@
       if (preload) {
         Mod_LoadModel(pworld, true)
       }
+
+      // JS: a world load in steps goes on at the next pass, in Mod_LoadWorldEnd
+      // (see mod_worldrest)
+      if (mod_worldrest) {
+        mod_worldrest.pworld = pworld
+        return pworld
+      }
+
       world.loading = false
 
       return pworld
+    }
+
+    // JS only: the end of a world load in steps (see mod_worldrest): the ends of
+    // Mod_LoadBmodelLumps, Mod_LoadBrushModel, Mod_LoadModel and Mod_LoadWorld
+    function Mod_LoadWorldEnd() {
+      var rest = mod_worldrest
+
+      mod_worldrest = null
+      if (Mod_LoadBmodelLumpsEnd(rest.mod, rest.bmod, rest.isworld)) {
+        Mod_LoadBrushModelEnd(rest.mod, rest.loaded)
+      }
+      Mod_LoadModelEnd(
+        rest.mod,
+        rest.crash,
+        rest.tempname,
+        rest.length,
+        rest.loaded,
+        rest.buf
+      )
+      world.loading = false
+
+      return rest.pworld
     }
 
     /*
@@ -380725,12 +382737,14 @@
     // platform/sdl2/host_sdl2.c (Platform_RunEvents, the window events) do.
     //
     // The engine starts with Host_Main (after the player picked the zip,
-    // main_browser.js); then each requestAnimationFrame runs one pass of C's main
-    // loop (Host_MainLoopFrame, which runs a frame when the engine's own timing
-    // says so: fps_max). The game pauses while the window does not have the
-    // focus: one more frame runs to hand the focus loss to the engine (as SDL's
-    // SDL_WINDOWEVENT_FOCUS_LOST), then no frame runs, the clock stops
-    // (Platform_DoubleTime does not count the pause) and the sound is suspended.
+    // main_browser.js), in steps that run each in a task of its own of the
+    // browser (Host_WebStart, Host_WebContinue); then each requestAnimationFrame
+    // runs one pass of C's main loop (Host_MainLoopFrame, which runs a frame
+    // when the engine's own timing says so: fps_max). The game pauses while the
+    // window does not have the focus: one more frame runs to hand the focus loss
+    // to the engine (as SDL's SDL_WINDOWEVENT_FOCUS_LOST), then no frame runs,
+    // the clock stops (Platform_DoubleTime does not count the pause) and the
+    // sound is suspended.
     //
     // The engine's frames follow the refreshes of the screen (Host_WebFrame):
     // the clock starts each frame at the time of its refresh
@@ -380743,7 +382757,7 @@
     // the next one at once, and the engine then ran about 90 frames a second at
     // uneven refreshes (judder).
 
-    var host_web_state = 0 // 0 not started, 1 running, 2 stopped
+    var host_web_state = 0 // 0 not started, 1 running, 2 stopped, 3 starting
     var host_web_focused = true // the window has the focus
     var host_web_pausing = false // one more frame, then the pause
     var host_web_paused = false // no frame runs
@@ -380794,14 +382808,153 @@
       return 1.0 / bound(MIN_FPS, fps, MAX_FPS_HARD)
     }
 
+    // JS only: the files of the map load, inflated while the menu shows.
+    //
+    // A map load reads many files that are the same for every map, and the zip
+    // has them deflated: the models of the players (the server loads them and
+    // makes their MD5, the client makes their CRC), the models of the weapons,
+    // the length of each phrase of the bots, sprites, sounds. They are what
+    // ReGameDLL precaches at every map: 936 files, 59 MB, whose inflate took
+    // about 370 ms of the two long frames of the map load of de_dust2
+    // (SV_ExecLoadLevel, CL_PrecacheResources). While the menu shows and no
+    // map is loading or running, each frame of the browser gives some time to
+    // the filesystem to inflate them (g_fsapi.WebPrefetchStep), so the map load
+    // finds them in memory: the same bytes, only sooner. What is not done when
+    // the player starts a map is inflated by the map load, as before.
+    //
+    // The files of the game folder, in the order they are done, as patterns of
+    // FS_Search with "*" also in the folders (each folder is listed with
+    // FS_Search):
+    var HOST_WEB_PREFETCH = [
+      // ClientPrecache (ReGameDLL's client.cpp): the models of the players
+      // (sPlayerModelFiles)
+      "models/player.mdl",
+      "models/player/*/*.mdl",
+      // WeaponsPrecache (weapons.cpp): the models of every weapon and of the
+      // shield
+      "models/v_*.mdl",
+      "models/p_*.mdl",
+      "models/w_*.mdl",
+      "models/shield/*.mdl",
+      // BotPhraseManager::Initialize (cs_bot_chatter.cpp): the length of every
+      // phrase of BotChatter.db (GET_APPROX_WAVE_PLAY_LEN reads its header)
+      "sound/radio/bot/*.wav",
+      "sound/radio/bot/*/*.wav",
+      "sound/radio/bot/*/*/*.wav",
+      // ClientPrecache, WeaponsPrecache, the Precache of each weapon: the
+      // sprites, the sounds of the weapons and of the players
+      "sprites/*.spr",
+      "sprites/*.tga",
+      "sound/weapons/*.wav",
+      "sound/player/*.wav",
+    ]
+
+    // milliseconds from the start of a frame of the browser (its pass of the
+    // main loop, then the prefetch) to the end of its prefetch: a frame whose
+    // pass takes longer does no prefetch
+    var HOST_WEB_PREFETCH_MS = 4
+
+    var host_web_prefetch_patterns = null // the patterns not listed yet
+    var host_web_prefetch_names = [] // the files not given to the filesystem yet
+    var host_web_prefetch_done = false
+
+    // JS only: whether the menu shows and no map is loading or running
+    function Host_WebInMenu() {
+      return (
+        host.status === HOST_FRAME &&
+        cls.state === ca_disconnected &&
+        !SV_Active() &&
+        cls.key_dest === key_menu
+      )
+    }
+
+    // JS only: lists the first pattern of host_web_prefetch_patterns: the
+    // files it names, or a pattern for each folder that its first folder with
+    // a "*" matches
+    function Host_WebPrefetchList() {
+      var parts = host_web_prefetch_patterns.shift().split("/")
+      var rest
+      var t
+      var i
+      var j
+
+      for (i = 0; i < parts.length - 1; i++) {
+        if (parts[i].indexOf("*") >= 0) {
+          break
+        }
+      }
+
+      t = FS_Search(parts.slice(0, i + 1).join("/"), true, FS_SEARCH_GAMEDIRONLY)
+
+      if (!t) {
+        return
+      }
+
+      if (i === parts.length - 1) {
+        for (j = 0; j < t.numfilenames; j++) {
+          host_web_prefetch_names.push(t.filenames[j])
+        }
+        return
+      }
+
+      // a file that the "*" matches gives a pattern that finds nothing
+      rest = "/" + parts.slice(i + 1).join("/")
+      for (j = t.numfilenames - 1; j >= 0; j--) {
+        host_web_prefetch_patterns.unshift(t.filenames[j] + rest)
+      }
+    }
+
+    // JS only: a slice of the prefetch, after the pass of the main loop of the
+    // frame of the browser that started at start (Sys_BrowserNow)
+    function Host_WebPrefetch(start) {
+      var elapsed = Sys_BrowserNow() - start
+      var path
+
+      if (host_web_prefetch_done || elapsed >= HOST_WEB_PREFETCH_MS) {
+        return
+      }
+
+      if (!Host_WebInMenu()) {
+        return
+      }
+
+      if (!host_web_prefetch_patterns) {
+        host_web_prefetch_patterns = HOST_WEB_PREFETCH.slice(0)
+      }
+
+      try {
+        while (elapsed < HOST_WEB_PREFETCH_MS) {
+          if (host_web_prefetch_names.length) {
+            // the file that the engine opens (the first of the search path)
+            path = FS_GetDiskPath(host_web_prefetch_names.shift(), true)
+            if (path) {
+              g_fsapi.WebPrefetch(path)
+            }
+          } else if (host_web_prefetch_patterns.length) {
+            Host_WebPrefetchList()
+          } else {
+            if (!g_fsapi.WebPrefetchStep(HOST_WEB_PREFETCH_MS - elapsed)) {
+              host_web_prefetch_done = true
+            }
+            break
+          }
+          elapsed = Sys_BrowserNow() - start
+        }
+      } catch (e) {
+        Host_WebCrashed(e)
+      }
+    }
+
     // JS only: the frame of requestAnimationFrame (timestamp: the time of its
     // refresh)
     function Host_WebFrame(timestamp) {
+      var start = Sys_BrowserNow()
       var framecount
       var refresh
       var frametime
       var due
       var running
+      var piece
 
       host_web_frame = false
 
@@ -380818,6 +382971,7 @@
         // (the pass of the main loop would only take the events)
         if (refresh < host_web_lastrefresh + frametime - HOST_WEB_TOLERANCE) {
           Host_WebRequestFrame()
+          Host_WebPrefetch(start)
           return
         }
 
@@ -380831,6 +382985,9 @@
       }
 
       framecount = host.framecount
+      // a piece of the client's map load runs in place of a frame (cl_parse.js,
+      // CL_WebPrecacheRun): the pause waits for the frame after the last piece
+      piece = CL_WebPrecacheWaits()
 
       try {
         running = Host_MainLoopFrame()
@@ -380851,13 +383008,14 @@
         return
       }
 
-      if (host_web_pausing) {
+      if (host_web_pausing && !piece) {
         host_web_pausing = false
         Host_WebPause(true)
         return
       }
 
       Host_WebRequestFrame()
+      Host_WebPrefetch(start)
     }
 
     // JS only: stops (pause true) or starts again the game
@@ -380875,12 +383033,18 @@
     }
 
     // JS only: starts the engine with the command line argv (an Array of
-    // strings, argv[0] the program name), as main() of the C build does
+    // strings, argv[0] the program name), as main() of the C build does. The
+    // steps of Host_Main run each in a task of its own (setTimeout), one right
+    // after the other, so that no task of the page is long; until the last one,
+    // the events of the page are not for the engine and no frame runs. Each
+    // task asks for the next one before its step runs: the browser makes each
+    // task of a long chain of setTimeout (after the first five) wait 4 ms, and
+    // that wait passes while the step runs.
     function Host_WebStart(argv) {
-      var doc = globals.document
       var result
 
-      host_web_state = 1
+      host_web_state = 3
+      globals.window.setTimeout(Host_WebContinue, 0)
 
       try {
         result = Host_Main(argv.length, argv, "valve", 0, null)
@@ -380889,10 +383053,44 @@
         return
       }
 
+      Host_WebStarting(result)
+    }
+
+    // JS only: the next step of the start
+    function Host_WebContinue() {
+      var result
+
+      if (host_web_state !== 3) {
+        return // the start is over
+      }
+
+      globals.window.setTimeout(Host_WebContinue, 0)
+
+      try {
+        result = Host_MainContinue()
+      } catch (e) {
+        Host_WebCrashed(e)
+        return
+      }
+
+      Host_WebStarting(result)
+    }
+
+    // JS only: a step of the start ran (result as Host_Main's): the start ends
+    // after the last one
+    function Host_WebStarting(result) {
+      var doc = globals.document
+
+      if (result === HOST_MAIN_PENDING) {
+        return // the next step runs in the task asked for
+      }
+
       if (result !== 0) {
         Host_WebStopped()
         return
       }
+
+      host_web_state = 1
 
       // SDL sends the focus of the new window first
       host_web_focused = doc.hasFocus ? doc.hasFocus() : true
@@ -382272,8 +384470,8 @@
       browser_msgbox.style.display = "none"
     }
 
-    // JS only: keeps the zip and starts the engine, once the page showed that
-    // it is loading
+    // JS only: keeps the zip and starts the engine (the page shows that it is
+    // loading between the steps of Browser_Preload)
     function Browser_Start(bytes) {
       Sys_ZipData = bytes
 
@@ -382282,7 +384480,25 @@
         browser_argv = browser_argv.concat(browser_config.args)
       }
 
-      globals.window.setTimeout(Browser_Run, 50)
+      globals.window.setTimeout(Browser_Preload, 0)
+    }
+
+    // JS only: the time of each step of Browser_PreloadStep, in milliseconds
+    var BROWSER_PRELOAD_MS = 25
+
+    // JS only: before the engine starts, the filesystem mounts the zip and
+    // inflates its WADs, a step in each task of the page (FS_WebPreload)
+    function Browser_Preload() {
+      FS_WebPreload(Sys_ZipData)
+      globals.window.setTimeout(Browser_PreloadStep, 0)
+    }
+
+    function Browser_PreloadStep() {
+      if (FS_WebPreloadStep(BROWSER_PRELOAD_MS)) {
+        globals.window.setTimeout(Browser_PreloadStep, 0)
+      } else {
+        globals.window.setTimeout(Browser_Run, 0)
+      }
     }
 
     function Browser_Run() {
@@ -390105,15 +392321,26 @@
       }
     }
 
-    function SV_TransferConsistencyInfo() {
+    // JS: progress ({ i, total }: the next resource and the count so far) is
+    // given by a load in steps (SV_ExecLoadLevel): it goes on from there, and
+    // stops before a resource when the pass of the main loop took its slice
+    // (COM_LoadSliceDone), keeping its place in progress; it returns false
+    // then, and true when it is done. Without progress it does all, as C.
+    function SV_TransferConsistencyInfo(progress) {
       var mins = [0, 0, 0]
       var maxs = [0, 0, 0]
-      var total = 0
+      var total = progress ? progress.total : 0
 
-      for (var i = 0; i < sv.num_resources; i++) {
+      for (var i = progress ? progress.i : 0; i < sv.num_resources; i++) {
         var filepath
         var pc = [null] // JS: C's consistency_t *pc, filled by the call
         var pResource = sv.resources[i]
+
+        if (progress && COM_LoadSliceDone()) {
+          progress.i = i
+          progress.total = total
+          return false
+        }
 
         if (FBitSet(pResource.ucFlags, RES_CHECKFILE)) {
           continue // already checked?
@@ -390166,6 +392393,7 @@
       }
 
       sv.num_consistency = total
+      return true
     }
 
     function SV_SendConsistencyList(cl, msg) {
@@ -398115,12 +400343,20 @@
     activate server on changed map, run physics
     ================
     */
-    function SV_ActivateServer(runPhysics) {
+    // JS: part is 1 or 2 when SV_ExecLoadLevel runs it in steps: part 1 runs it
+    // up to SV_CreateResourceList, part 2 the rest after
+    // SV_TransferConsistencyInfo (SV_ActivateServerEnd), which SV_ExecLoadLevel
+    // runs in steps between them; without part it runs all of it, as C
+    function SV_ActivateServer(runPhysics, part) {
       var i
       var numFrames
       var msg_buf
       var msg
-      var cl
+
+      if (part === 2) {
+        SV_ActivateServerEnd()
+        return
+      }
 
       if (!svs.initialized) {
         return
@@ -398176,8 +400412,20 @@
       // collect all info from precached resources
       SV_CreateResourceList()
 
+      if (part === 1) {
+        return
+      }
+
       // check and count all files that marked by user as unmodified (typically is a player models etc)
       SV_TransferConsistencyInfo()
+
+      SV_ActivateServerEnd()
+    }
+
+    // JS only: the end of SV_ActivateServer, after SV_TransferConsistencyInfo
+    function SV_ActivateServerEnd() {
+      var i
+      var cl
 
       // send serverinfo to all connected clients
       for (i = 0; i < svs.maxclients; i++) {
@@ -398476,7 +400724,11 @@
     clients along with it.
     ================
     */
-    function SV_SpawnServer(mapname, startspot, background) {
+    // JS: steps (JS only) is true for SV_ExecLoadLevel: the world may then load
+    // in two passes, and the end of this function (SV_SpawnServerEnd) runs at
+    // the next one (see mod_worldrest).
+    function SV_SpawnServer(mapname, startspot, background, steps) {
+      var pworld
       var i
 
       if (startspot === undefined) {
@@ -398603,7 +400855,24 @@
         sv.model_precache_flags[WORLD_INDEX],
         RES_FATALIFMISSING
       )
-      sv.models[WORLD_INDEX] = Mod_LoadWorld(sv.model_precache[WORLD_INDEX], true)
+      // JS: the world of a load in steps (see mod_worldrest)
+      mod_worldsteps = steps === true
+      pworld = Mod_LoadWorld(sv.model_precache[WORLD_INDEX], true)
+      mod_worldsteps = false
+
+      if (mod_worldrest) {
+        return true
+      }
+
+      return SV_SpawnServerEnd(pworld)
+    }
+
+    // JS only: the end of SV_SpawnServer, pworld what Mod_LoadWorld returned (see
+    // mod_worldrest)
+    function SV_SpawnServerEnd(pworld) {
+      var i
+
+      sv.models[WORLD_INDEX] = pworld
       sv.worldmodel = sv.models[WORLD_INDEX]
 
       if (!sv.worldmodel) {
@@ -398682,6 +400951,9 @@
       return svs.maxclients
     }
 
+    // JS only: the progress of SV_TransferConsistencyInfo in a load in steps
+    var sv_loadconsistency = null
+
     /*
     ================
     SV_ExecLoadLevel
@@ -398689,12 +400961,47 @@
     State machine exec new map
     ================
     */
-    function SV_ExecLoadLevel() {
-      SV_SetStringArrayMode(false)
-      // JS: GameState is &host.game
-      if (SV_SpawnServer(host.game.levelName, null, host.game.backgroundMap)) {
-        SV_SpawnEntities(host.game.levelName)
-        SV_ActivateServer(true)
+    // JS: it runs in steps, one at each pass of the main loop (COM_RunFrame, see
+    // com_loadstep): step is the one to run, 0 first, and it returns the next
+    // one, or 0 when the load is done (or SV_SpawnServer failed). The steps run
+    // the C code in its order: SV_SpawnServer up to the middle of the world (see
+    // mod_worldrest); the rest of it; SV_SpawnEntities; SV_ActivateServer up to
+    // SV_CreateResourceList (part 1); its SV_TransferConsistencyInfo, some files
+    // at each step; the rest of SV_ActivateServer (part 2).
+    function SV_ExecLoadLevel(step) {
+      switch (step) {
+        case 0:
+          SV_SetStringArrayMode(false)
+          // JS: GameState is &host.game
+          if (
+            SV_SpawnServer(host.game.levelName, null, host.game.backgroundMap, true)
+          ) {
+            return mod_worldrest ? 1 : 2
+          }
+          return 0
+        case 1:
+          if (SV_SpawnServerEnd(Mod_LoadWorldEnd())) {
+            return 2
+          }
+          return 0
+        case 2:
+          SV_SpawnEntities(host.game.levelName)
+          return 3
+        case 3:
+          // JS: SV_ActivateServer does nothing more (its first test)
+          if (!svs.initialized) {
+            return 0
+          }
+          SV_ActivateServer(true, 1)
+          sv_loadconsistency = { i: 0, total: 0 }
+          return 4
+        default:
+          if (!SV_TransferConsistencyInfo(sv_loadconsistency)) {
+            return 4
+          }
+          sv_loadconsistency = null
+          SV_ActivateServer(true, 2)
+          return 0
       }
     }
 
