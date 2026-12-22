@@ -93,6 +93,7 @@
       window.addEventListener("load", function () {
         if (window.top === window.self) {
           container.style.display = "block"
+
           fileSelector.style.display = "block"
           fileSelector.tabIndex = 1
 
@@ -153,10 +154,7 @@
 
         if (KEY_CTRL && KEY_F) {
           event.preventDefault()
-
-          if (typeof requestEmulatorFullscreenCounterStrike === "function") {
-            requestEmulatorFullscreenCounterStrike()
-          }
+          requestEmulatorFullscreenCounterStrike()
         }
       })
     </script>
