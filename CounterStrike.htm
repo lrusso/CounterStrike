@@ -134,9 +134,15 @@
             // spinner shows while the game loads)
             var filereader = new FileReader()
             filereader.addEventListener("load", function () {
+              var gameFile = filereader.result
+
+              // the page keeps no reference to the zip: the game reads it, then
+              // a smaller copy of it, and the memory of this one can be freed
+              filereader = null
+
               embedCounterStrike({
                 container: "game",
-                gameFile: filereader.result,
+                gameFile: gameFile,
                 cbStarted: function cbStarted() {
                   pleaseWait.style.display = "none"
                 },

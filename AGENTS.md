@@ -42,6 +42,19 @@ Asked whether to try to remove that last one, the user said "no, it's fine" (202
 
 Keep it so: new code that runs at the start or at a map load must not make a task of the page longer than 50 ms. Measure with Chrome's messages (see "Testing", "Speed").
 
+Memory (2026-12-22): the user asked for 10 agents to make the port use less RAM, with exactly the same speed and smoothness ("the user must notice no change, unless the loading gets shorter"). Each agent took one part (the memfs cache, the zip, sound, the GPU, the renderer, models and BSP, entity states, big generic arrays, the browser's own memory, partial reads of the WADs). On de_dust2 with 9 bots (Mac M4 Pro, real GPU):
+
+- the tab of the game, as Chrome's Task Manager shows it (the number the user asked for): 661 → 497 MB at the menu, 914 → 648 MB in the game, about 29% less; after a forced garbage collection 586 → 462 and 823 → 566 MB;
+- the JavaScript heap: 120 → 62 MB in the game;
+- the GPU process: unchanged.
+
+The frames, the start, the first map load and the one remaining violation (`CWorld::Precache`, 121–129 ms) stayed the same. A deterministic run gives the same network packets, console and state as before, and the menu screens the same pixels. One thing is slower: a map load with no menu, console or intermission before it (a `map` bound to a key) takes about 100 ms more, because the cache drops its files while the game plays. Two ideas were left out because they made loads longer: partial reads of the WADs, and one WebGL texture for textures with the same bytes (48 MB less on the GPU, 9 ms more in `CWorld::Precache`). The page changed too: it drops its reference to the zip (`filereader = null`). See `PORTING.md`, "Memory", "Files" and "Structs".
+
+After the memory work:
+
+- The user was offered the shared textures (48 MB less in the GPU process, 9 ms more in `CWorld::Precache`) and did not take them up: do not add them unless the user asks. The agent's code was in the scratchpad (`mem/B5/patch.diff`).
+- The user asked whether `filereader = null` saves memory, and asked for it in Quake3JS's page (`~/Downloads/GitHub/Quake3JS/Quake3.htm`, another project of the user). It saves memory here only because the port reads a smaller copy of the zip (`memfs_compact`); there the game reads the pk3 buffers it was given for the whole session (`FS_AddSourceFile` makes a view, not a copy), and `cbStarted` does not hold its `FileReader`, so that page was not changed.
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
@@ -68,7 +81,7 @@ Keep it so: new code that runs at the start or at a map load must not make a tas
 
 ```
 CounterStrike.htm   the page: zip button, spinner, embedCounterStrike, Ctrl+F (Cmd+F) for full screen
-CounterStrike.js    all the code: 700 sections, one per C/C++ file (~410,000 lines, ~12 MB)
+CounterStrike.js    all the code: 700 sections, one per C/C++ file (~411,000 lines, ~12 MB)
 README.md           the user's
 PORTING.md          how C and C++ are translated, the interfaces, the changes in behaviour
 AGENTS.md           this file
@@ -108,7 +121,7 @@ Each module is a function after a line `//#### MODULE <name> ###...`. A section 
 
 ### The page and the start
 
-1. `CounterStrike.htm` is made as DoomJS's `Doom.htm` (at the user's request, 2026-12-22): the button that picks the zip (`#file-selector`, the upload icon), its hidden file input and the spinner (`.pleasewait`) are in its HTML, with `#game` (the whole window). The player clicks the button and picks the zip; the page checks the `.zip` extension, reads it with `FileReader` and calls `embedCounterStrike({ container: "game", gameFile, cbStarted })`. Ctrl+F (Cmd+F) calls `requestEmulatorFullscreenCounterStrike()` directly (the user took out the `typeof` check, 2026-12-22: before the game, it does nothing). These two names are the only ones the port gives the page (`globals.window[...]` in `engine/platform/browser/main_browser.js`).
+1. `CounterStrike.htm` is made as DoomJS's `Doom.htm` (at the user's request, 2026-12-22): the button that picks the zip (`#file-selector`, the upload icon), its hidden file input and the spinner (`.pleasewait`) are in its HTML, with `#game` (the whole window). The player clicks the button and picks the zip; the page checks the `.zip` extension, reads it with `FileReader` and calls `embedCounterStrike({ container: "game", gameFile, cbStarted })`, then drops its `FileReader` (`filereader = null`: the closure of `cbStarted` kept the 283 MB of the zip alive). Ctrl+F (Cmd+F) calls `requestEmulatorFullscreenCounterStrike()` directly (the user took out the `typeof` check, 2026-12-22: before the game, it does nothing). These two names are the only ones the port gives the page (`globals.window[...]` in `engine/platform/browser/main_browser.js`).
 2. `CounterStrike.js` is a header comment, `"use strict"`, then `;(function () { ... })()`: the shared sections at its top level, then one function per module (`CS_filesystem`, `CS_ref`, `CS_menu`, `CS_client`, `CS_server`, `CS_engine`), registered in `CS_LIBRARIES`; `CS_engine()` runs last. The first statement is the origin check (`shared/globals.js`): the file refuses to run in a page of another origin.
 3. `embedCounterStrike` needs the zip (`gameFile`, as `embedDoom` needs the IWAD) and shows nothing of its own before the game: `Sys_ZipData` holds the zip. The spinner of the page is under `#game`, whose element is transparent until the canvas shows (`main_browser.js`), so the button covers it before the pick and the game after; `cbStarted` hides it. The audio starts when the engine starts, as the player already clicked the page (`navigator.userActivation.hasBeenActive`, `SNDDMA_Init`), or at the next click or key. The engine starts with `BROWSER_ARGS` (`main_browser.js`): `-game cstrike -width 800 -height 600 -fullscreen +_vgui_menus 0 +name Player +hostname localhost +bot_quota 9 +bot_difficulty 1 +bot_join_after_player 2 +bot_auto_vacate 1 +mp_autoteambalance 1 +mp_limitteams 0 +gl_check_errors 0 +developer 0`.
 4. The engine loads the other libraries by their C file names (`COM_LoadLibrary`, `CS_GetLibrary`): each module function runs once and returns its exports, as a DLL would.
@@ -123,6 +136,8 @@ Each module is a function after a line `//#### MODULE <name> ###...`. A section 
 - `filesystem/memfs.js` is the operating system of the filesystem library: a tree made from the zip's central directory (the folder that holds `valve/` is the root, wherever it is in the zip), deflated files inflated on read (`shared/inflate.js`), written files kept in memory. Case sensitive, as Linux; xash's case-insensitive emulation runs over it.
 - The search order of xash: `cstrike/` before `valve/`; the port's `extras.pk3` last (lowest priority).
 - Inflated files stay in a cache of 256 MB (`MEMFS_CACHE_LIMIT`), the least recently used dropped first. With 128 MB, the WADs were inflated again at each map load.
+- The inflated WADs become files in memory, and memfs then reads a smaller copy of the zip without them (`memfs_pin`, `memfs_compact`: 283 → 200 MB).
+- While the game plays, the cache keeps only the WADs (`Host_WebRelease`, 2 s after the play starts). While the menu, the console or the intermission shows, it inflates again what the last map load read (`Host_WebSoon`, `memfs_prefetchagain`). Sounds leave the cache once loaded (`Sound_WebUncache`).
 - Files are inflated ahead in slices of time (`Q_InflateStep`, `memfs_prefetchstep`; the JS-only `WebPreload`, `WebPrefetch`, `WebPrefetchStep` of `fs_api_t`):
   - the 32 WADs before `Host_Main`;
   - while the menu shows, 4 ms a frame, the files that every map load reads (`HOST_WEB_PREFETCH`, `host_browser.js`: 936 files, 59 MB, done in less than a second).
@@ -208,6 +223,12 @@ Asked whether to fix them as in DoomJS (an `// eslint-disable-next-line no-unuse
 - The CPU profiler (`Profiler.start`) blocks the page for about 0.35 s when it starts (the 12 MB script): a false stall and a false gap in the sound. Measure stalls without it; use it only to see where the time goes.
 - "GPU stall due to ReadPixels" in headless Chrome comes from the test (the screenshots of `Page.captureScreenshot`; `chrome.js` without the real GPU shows a few during the start too, with the code of before as well), not from a change of the port.
 - The scratchpad of the session that made it faster had the measuring scripts (`perf/prof.js`, `perf/P10/prof2.js` with `NOPROF=1`) and each agent's tests (`perf/P*/`); a reboot clears it.
+
+### Memory
+
+- Measure the real page with the real GPU at three points (page loaded, menu + 4 s, in game + 10 s): `Runtime.getHeapUsage` (`usedSize`, and `backingStorageSize` for the `ArrayBuffer`s) and the footprint of the renderer and GPU processes (`footprint -p PID` on the Mac). Measure after `HeapProfiler.collectGarbage` and without it (the player sees the second); Chrome keeps freed `ArrayBuffer` pages for a while (up to 1/8 of what it holds), so the footprint moves by about 15 MB from run to run.
+- A deterministic run proves a change keeps the results: the clock advancing 1/60 s per `requestAnimationFrame`, `Date` and `Math.random` fixed, the player joining the CTs, `map cs_italy` at frame 1500; it records every loopback packet (`NET_SendLoopPacket`), every console line and a dump of the client and server state at the end. Two runs of the same code give the same digests.
+- The session of the memory work had these in its scratchpad (`mem/mem.js` with `NOGC=1`, `TRACE=1`, `STOP=menu`, `MENUCLICKS`; `mem/B8/tools/det.js` and `load.js`; `mem/INT/` with the integration, `compose.js` and `verify.js`); a reboot clears it.
 - Chrome's "[Violation]" messages (a task over 50 ms; an event handler over 150 ms): `Log.enable` and `Log.startViolationsReport` (`config: [{ name: "longTask", threshold: 50 }, ...]`) send them to the DevTools protocol as `Log.entryAdded` with `source` "violation". The session of the long tasks used `viol.js` in its scratchpad (`viol/`): the real page with the real GPU, the zip, Multiplayer > LAN game > de_dust2 > OK, the CTs, 8 s of play; it printed the violations, and with the profiler on (`PROF=1`) every stretch of JS over 50 ms with its functions. Its profile joins tasks that follow each other with no idle time: trust Chrome's messages for what a task is. Measure the messages with the profiler off (`PROF=0`).
 
 ## Known limitations
@@ -220,6 +241,7 @@ Asked whether to fix them as in DoomJS (an `// eslint-disable-next-line no-unuse
 - Edge cases ported as C has them: `msprite_t.radius` read as an int (huge), `func_tank` spread index off by one, a division by zero in `trigger_changelevel` gives 0 where C traps.
 - Chrome prints one "[Violation] 'requestAnimationFrame' handler took ~125ms" at each map load. It is ReGameDLL's `CWorld::Precache`, one call into the game library, and the user chose to leave it (2026-12-22, see "Long tasks" at the top).
 - These still run in one task, as in C, and were not measured: a changelevel (`mp_timelimit`) and a load game.
+- A map load with no menu, console or intermission before it (a `map` or `changelevel` bound to a key) takes about 100 ms more than before, with a task of about 165 ms: the cache of inflated files is dropped while the game plays (see "The file system").
 
 ## References
 
