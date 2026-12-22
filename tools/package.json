@@ -1,0 +1,9 @@
+{
+  "name": "counterstrike-tools",
+  "private": true,
+  "description": "Test tools for the port (not needed to play)",
+  "license": "GPL-3.0",
+  "dependencies": {
+    "acorn": "^8.19.2"
+  }
+}
