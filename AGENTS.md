@@ -38,6 +38,10 @@ Each agent proved the results identical with base (bytes, digests, glyphs, textu
 
 Result on de_dust2 (Mac M4 Pro, real GPU): from those 4 messages to 1, "'requestAnimationFrame' handler took 126ms". It is ReGameDLL's `CWorld::Precache`, one call into the game library. The start and the map load take no longer than before. Memory: about 40 MB more of inflated files. See `PORTING.md`, "Browser" (Long tasks), "Files" and "Speed".
 
+Asked whether to try to remove that last one, the user said "no, it's fine" (2026-12-22). The two ways would change how the engine loads: the textures of the models uploaded later (it would still take about 75 ms), or a continuation through `SV_LoadFromFile`, `DispatchSpawn` and the C++ of the precaches. So it stays. Do not work on it unless the user asks. The work was committed as "Split the long tasks of the start and the map load".
+
+Keep it so: new code that runs at the start or at a map load must not make a task of the page longer than 50 ms. Measure with Chrome's messages (see "Testing", "Speed").
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
@@ -50,7 +54,7 @@ Result on de_dust2 (Mac M4 Pro, real GPU): from those 4 messages to 1, "'request
 - The favicon of `CounterStrike.htm` is a red C (`#b9180b`) on a transparent background, a 16x16 PNG drawn like the letters of the user's other ports (2026-12-22).
 - The page must remember nothing between visits: never use `localStorage`, `sessionStorage`, IndexedDB or cookies. Files the engine writes (`config.cfg`) live in memory while the page is open.
 - The console of the browser must stay clean: no errors, no warnings, no deprecation notices.
-- Commit or push only when the user asks. The user commits by themself, after trying a change, and asks for the message ("commit message?"): read `git log`, `git status` and `git diff` first (the user may have committed part of the work, or changed files themself), and write it for what is not committed yet, in English: a short title, a plain body, and the `Co-Authored-By: Claude` line only when an agent wrote the change. Leave Doom and DoomJS out of it (the user asked for a message without them, 2026-12-22). Commits of 2026-12-22: the whole port (`src/` was never committed), the spinner, the zip button in the page, the favicon, Ctrl+F calling the full screen function directly. The user deleted the old Emscripten build of the repository (`README.md`, `SCREENSHOT.jpg` and the old `CounterStrike.js`, which came from another project) before asking for this port: do not bring them back. On 2026-12-22 the user put back a `README.md` of their own, for this port: it is the user's, do not change it unless asked (at the user's request, "Based on the work of" lists the repositories that were ported: xash3d-fwgs, cs16-client, the ReGameDLL_CS of its submodule, mainui_cpp and its miniutl). `.DS_Store` is the Mac's, not the project's.
+- Commit or push only when the user asks. The user commits by themself, after trying a change, and asks for the message ("commit message?"): read `git log`, `git status` and `git diff` first (the user may have committed part of the work, or changed files themself), and write it for what is not committed yet, in English: a short title, a plain body, and the `Co-Authored-By: Claude` line only when an agent wrote the change. Leave Doom and DoomJS out of it (the user asked for a message without them, 2026-12-22). Commits of 2026-12-22: the whole port (`src/` was never committed), the spinner, the zip button in the page, the favicon, Ctrl+F calling the full screen function directly, the docs, the long tasks split. The user deleted the old Emscripten build of the repository (`README.md`, `SCREENSHOT.jpg` and the old `CounterStrike.js`, which came from another project) before asking for this port: do not bring them back. On 2026-12-22 the user put back a `README.md` of their own, for this port: it is the user's, do not change it unless asked (at the user's request, "Based on the work of" lists the repositories that were ported: xash3d-fwgs, cs16-client, the ReGameDLL_CS of its submodule, mainui_cpp and its miniutl). `.DS_Store` is the Mac's, not the project's.
 
 ## Files of the user that are read only
 
@@ -108,12 +112,20 @@ Each module is a function after a line `//#### MODULE <name> ###...`. A section 
 2. `CounterStrike.js` is a header comment, `"use strict"`, then `;(function () { ... })()`: the shared sections at its top level, then one function per module (`CS_filesystem`, `CS_ref`, `CS_menu`, `CS_client`, `CS_server`, `CS_engine`), registered in `CS_LIBRARIES`; `CS_engine()` runs last. The first statement is the origin check (`shared/globals.js`): the file refuses to run in a page of another origin.
 3. `embedCounterStrike` needs the zip (`gameFile`, as `embedDoom` needs the IWAD) and shows nothing of its own before the game: `Sys_ZipData` holds the zip. The spinner of the page is under `#game`, whose element is transparent until the canvas shows (`main_browser.js`), so the button covers it before the pick and the game after; `cbStarted` hides it. The audio starts when the engine starts, as the player already clicked the page (`navigator.userActivation.hasBeenActive`, `SNDDMA_Init`), or at the next click or key. The engine starts with `BROWSER_ARGS` (`main_browser.js`): `-game cstrike -width 800 -height 600 -fullscreen +_vgui_menus 0 +name Player +hostname localhost +bot_quota 9 +bot_difficulty 1 +bot_join_after_player 2 +bot_auto_vacate 1 +mp_autoteambalance 1 +mp_limitteams 0 +gl_check_errors 0 +developer 0`.
 4. The engine loads the other libraries by their C file names (`COM_LoadLibrary`, `CS_GetLibrary`): each module function runs once and returns its exports, as a DLL would.
+   - First `Browser_Preload` (`main_browser.js`) mounts the zip and inflates its WADs, in `setTimeout` tasks of 25 ms.
+   - Then `Host_Main` runs in `setTimeout` steps (`Host_StartNext`, `Host_WebContinue`), each of the 9 menu fonts a step, in the C order.
+   - No task takes more than 50 ms, so Chrome prints no "[Violation]" (see `PORTING.md`, "Browser", Long tasks).
+   - The page's events are ignored until the start ends.
 5. Each `requestAnimationFrame` runs one pass of the C main loop (`engine/platform/browser/host_browser.js`); the engine's own timing (`fps_max`) decides when a frame runs, on the clock of the `requestAnimationFrame` timestamps (a refresh more than 1 ms early is skipped: 60 even frames a second on a 120 Hz screen). The game and its sound pause while the window has no focus or the page is hidden.
 
 ### The file system
 
 - `filesystem/memfs.js` is the operating system of the filesystem library: a tree made from the zip's central directory (the folder that holds `valve/` is the root, wherever it is in the zip), deflated files inflated on read (`shared/inflate.js`), written files kept in memory. Case sensitive, as Linux; xash's case-insensitive emulation runs over it.
 - The search order of xash: `cstrike/` before `valve/`; the port's `extras.pk3` last (lowest priority).
+- Inflated files stay in a cache of 256 MB (`MEMFS_CACHE_LIMIT`), the least recently used dropped first. With 128 MB, the WADs were inflated again at each map load.
+- Files are inflated ahead in slices of time (`Q_InflateStep`, `memfs_prefetchstep`; the JS-only `WebPreload`, `WebPrefetch`, `WebPrefetchStep` of `fs_api_t`):
+  - the 32 WADs before `Host_Main`;
+  - while the menu shows, 4 ms a frame, the files that every map load reads (`HOST_WEB_PREFETCH`, `host_browser.js`: 936 files, 59 MB, done in less than a second).
 
 ### The port's own files (`filesystem/extras.js`)
 
@@ -206,6 +218,8 @@ Asked whether to fix them as in DoomJS (an `// eslint-disable-next-line no-unuse
 - "Fire in the hole!" still plays when someone throws a grenade: it is the grenade code, not `bot_chatter`. With C crouching, `radio3` has no key; Ctrl still crouches.
 - DDS, KTX2, Ogg Vorbis and Opus files are not loaded; QBSP2 maps, sequence groups above 0, bone weights and chrome textures were never exercised (no test data).
 - Edge cases ported as C has them: `msprite_t.radius` read as an int (huge), `func_tank` spread index off by one, a division by zero in `trigger_changelevel` gives 0 where C traps.
+- Chrome prints one "[Violation] 'requestAnimationFrame' handler took ~125ms" at each map load. It is ReGameDLL's `CWorld::Precache`, one call into the game library, and the user chose to leave it (2026-12-22, see "Long tasks" at the top).
+- These still run in one task, as in C, and were not measured: a changelevel (`mp_timelimit`) and a load game.
 
 ## References
 
