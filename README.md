@@ -10,6 +10,7 @@ https://lrusso.github.io/CounterStrike/CounterStrike.htm
 
 | Action          | macOS Shortcut | Windows Shortcut | Safari Shortcut |
 | :-------------- | :------------: | :--------------: | :-------------: |
+| Toggle sound    |  Command + 3   |     Ctrl + 3     |    Ctrl + 3     |
 | Fullscreen mode |  Command + F   |     Ctrl + F     |    Ctrl + F     |
 
 ## Based on the work of:

@@ -156,10 +156,18 @@
 
       document.addEventListener("keydown", function (event) {
         var KEY_CTRL = event.ctrlKey || event.metaKey
+        var KEY_3 = event.code === "Digit3"
         var KEY_F = event.code === "KeyF"
+
+        if (KEY_CTRL && KEY_3) {
+          event.preventDefault()
+          event.stopPropagation()
+          toggleSoundCounterStrike()
+        }
 
         if (KEY_CTRL && KEY_F) {
           event.preventDefault()
+          event.stopPropagation()
           requestEmulatorFullscreenCounterStrike()
         }
       })

@@ -385341,6 +385341,8 @@
     //   ("+map", "de_dust2"...).
     // requestEmulatorFullscreenCounterStrike() asks the browser to show the game
     // in full screen (the page calls it on Ctrl+F or Cmd+F).
+    // toggleSoundCounterStrike() turns all the sound of the game off, or back on
+    // (the page calls it on Ctrl+3 or Cmd+3).
 
     // The command line (after the program name). -game cstrike: the game folder;
     // +_vgui_menus 0: the team and buy menus of the HUD (VGUI is not ported);
@@ -385713,11 +385715,24 @@
       }
     }
 
+    // JS only: the page API: turns all the sound of the game off, or back on:
+    // the sounds and the music (SNDDMA_WebToggleSound, s_browser.js). The
+    // volumes of the game do not change. Before embedCounterStrike, it does
+    // nothing.
+    function toggleSoundCounterStrike() {
+      if (!browser_embedded) {
+        return
+      }
+
+      SNDDMA_WebToggleSound()
+    }
+
     // the page API, on the window of the page
     if (globals.browser) {
       globals.window["embedCounterStrike"] = embedCounterStrike
       globals.window["requestEmulatorFullscreenCounterStrike"] =
         requestEmulatorFullscreenCounterStrike
+      globals.window["toggleSoundCounterStrike"] = toggleSoundCounterStrike
     }
 
     //### engine/platform/browser/s_browser.js ####################################
@@ -385783,6 +385798,7 @@
 
     var snddma_ctx = null // the AudioContext, made at the first click or key press
     var snddma_gain = null // GainNode the blocks play through
+    var snddma_muted = false // all the sound off (SNDDMA_WebToggleSound)
     var snddma_active = false // SNDDMA_Activate
     var snddma_paused = false // the game is paused (no focus)
     var snddma_clock = 0 // 0: Platform_DoubleTime, 1: the audio context's clock
@@ -385835,10 +385851,24 @@
           snddma_gain = snddma_ctx.createGainNode()
         }
 
+        snddma_gain.gain.value = snddma_muted ? 0 : 1
         snddma_gain.connect(snddma_ctx.destination)
       }
 
       return snddma_gain
+    }
+
+    // JS only: turns all the sound of the game off, or back on
+    // (toggleSoundCounterStrike, main_browser.js): the gain of the node the
+    // blocks play through. The engine goes on mixing, so the sounds and the
+    // music play on, silent, and come back where they would be. Before the
+    // audio context exists, it is only remembered.
+    function SNDDMA_WebToggleSound() {
+      snddma_muted = !snddma_muted
+
+      if (snddma_gain) {
+        snddma_gain.gain.value = snddma_muted ? 0 : 1
+      }
     }
 
     // JS only: whether the audio context plays (old browsers have no state)
