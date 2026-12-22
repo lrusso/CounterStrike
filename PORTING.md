@@ -17,7 +17,7 @@ This document says how the C and C++ sources are translated. Everybody who write
 ## Layout
 
 ```
-CounterStrike.htm   the page: calls embedCounterStrike (the player picks the zip there)
+CounterStrike.htm   the page: the player picks the zip there, then it calls embedCounterStrike
 CounterStrike.js    all the code, one section per C/C++ file (see below); the page loads it
 tools/              check.js, chrome.js, es5only.js, prettier.js, eslint.js (see "Tools")
 README.md           the user's
@@ -225,7 +225,7 @@ The engine, the renderer and the client game library all read studio models thro
 ## Browser
 
 - The platform layer (in `engine/platform/`) gives the engine what SDL gives the C build: a canvas with a WebGL 1 context (`R_Init` of the renderer gets it from the engine), keyboard and mouse events turned into the engine's key numbers (keydefs.h) and mouse moves, the clock (`performance.now()`), and the sound output.
-- The page: `embedCounterStrike` (`engine/platform/browser/main_browser.js`) puts in the element of the page a button that picks the zip, the canvas (hidden until the first frame) and a message box for the errors. Its element is transparent, so what the page puts under it shows while the zip loads and the engine starts: `CounterStrike.htm` puts there the spinner of DoomJS (`.pleasewait`), and hides it in `cbStarted`.
+- The page: `CounterStrike.htm`, as DoomJS's `Doom.htm`, has the button that picks the zip, its file input and a spinner in its HTML, reads the zip with `FileReader` and gives it to `embedCounterStrike` (`gameFile`, required; `engine/platform/browser/main_browser.js`). `embedCounterStrike` puts in the element of the page the canvas (hidden until the first frame) and a message box for the errors. Its element is transparent, so what the page puts under it shows while the engine starts: the spinner, which the page hides in `cbStarted`.
 - The main loop runs one engine frame per `requestAnimationFrame` (`Host_Frame` with the time since the last one), and nothing advances per display frame on its own: the engine's own timing (`fps_max`, `sys_ticrate`) decides as in C. The game pauses while the window does not have the focus.
 - Frame pacing (`Host_WebFrame`, `host_browser.js`; `Sys_BrowserFrameStart`, `sys_browser.js`): the clock of a frame is the timestamp of its `requestAnimationFrame`, and never goes back. A refresh that comes more than 1 ms before the next frame is due (`1 / fps_max`, 100 in the zip's `config.cfg`) is skipped, and one within 1 ms of it runs as if it came on time. So a screen of 120 Hz gets 60 even frames a second and one of 144 Hz 72, instead of about 90 uneven ones; at 60 Hz every refresh runs a frame.
 - Sound: the engine mixes as in C (s_mix, s_dsp) into blocks that are played as `AudioBuffer`s scheduled one after the other (`AudioBufferSourceNode.start(time)`), a little ahead of the clock. No AudioWorklet, no ScriptProcessorNode. See the comment at the top of `s_browser.js`:

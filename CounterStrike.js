@@ -382018,20 +382018,19 @@
     // JS only: the page API of the port, what main() of the C build (launcher.c)
     // and the window of SDL are for the game.
     //
-    // embedCounterStrike(config) puts the game in an element of the page: a
-    // button to pick the zip with the "valve" and "cstrike" folders of the game,
-    // then the canvas of the game, and a message box for the errors and warnings
-    // of the engine (Platform_MessageBox). Once the zip is read (FileReader), it
-    // becomes the file system of the engine (Sys_ZipData) and the engine starts
-    // with the command line below (Host_WebStart). Until the canvas shows, the
-    // element is transparent: what the page puts under it shows while the zip
-    // loads and the engine starts (CounterStrike.htm: a spinner, which cbStarted
-    // hides). The options of config:
+    // embedCounterStrike(config) puts the game in an element of the page: the
+    // canvas of the game, and a message box for the errors and warnings of the
+    // engine (Platform_MessageBox). The zip with the "valve" and "cstrike"
+    // folders of the game, which the page read (CounterStrike.htm: its button
+    // and FileReader), becomes the file system of the engine (Sys_ZipData) and
+    // the engine starts with the command line below (Host_WebStart). Until the
+    // canvas shows, the element is transparent: what the page puts under it
+    // shows while the engine starts (CounterStrike.htm: a spinner, which
+    // cbStarted hides). The options of config:
     // - container (required): the id of the element the game goes in;
+    // - gameFile (required): the zip (ArrayBuffer or Uint8Array);
     // - cbStarted (optional): a function called once, when the first frame of
     //   the game shows;
-    // - gameFile (optional): the zip (ArrayBuffer or Uint8Array), to start at
-    //   once without the button;
     // - args (optional): an Array of more arguments for the command line
     //   ("+map", "de_dust2"...).
     // requestEmulatorFullscreenCounterStrike() asks the browser to show the game
@@ -382087,19 +382086,6 @@
     // the options of embedCounterStrike
     var BROWSER_OPTIONS = ["container", "cbStarted", "gameFile", "args"]
 
-    // the button that picks the zip (the button of the other ports of the page)
-    var BROWSER_PICKER_SVG =
-      "<svg width='100%' height='100%' viewBox='0 0 502 502'>" +
-      "<circle fill='#FFF' cx='250' cy='250' r='200' />" +
-      "<path fill='#b9180b' d='M251,1C112.929,1,1,112.929,1,251s111.929,250," +
-      "250,250s250-111.929,250-250S389.071,1,251,1z M251.283,111.853L351," +
-      "236.738h-56.935v73.761H208.51v-73.761h-56.941L251.283,111.853z " +
-      "M208.51,336.122v-19.418h85.556v19.418H208.51z M294.065,341.665v10.186" +
-      "H208.51v-10.186H294.065z M391,380.147c0,5.522-4.477,10-10,10H121c-5.523," +
-      "0-10-4.478-10-10v-72.935c0-5.743,4.643-10.399,10.37-10.399s10.37,4.656," +
-      "10.37,10.399v62.194h238.52v-62.194c0-5.743,4.643-10.399,10.37-10.399" +
-      "S391,301.47,391,307.213V380.147z' /></svg>"
-
     var browser_embedded = false // embedCounterStrike was called
     var browser_config = null // its options
     var browser_argv = null // the command line
@@ -382108,9 +382094,6 @@
     // the elements of the game
     var browser_wrapper = null
     var browser_canvas = null
-    var browser_picker = null
-    var browser_hint = null
-    var browser_input = null
     var browser_msgbox = null
     var browser_msgtitle = null
     var browser_msgtext = null
@@ -382160,11 +382143,7 @@
       }
 
       game = config.gameFile
-      if (
-        game !== undefined &&
-        !(game instanceof ArrayBuffer) &&
-        !(game instanceof Uint8Array)
-      ) {
+      if (!(game instanceof ArrayBuffer) && !(game instanceof Uint8Array)) {
         throw new Error("Error. The gameFile option must be an ArrayBuffer.")
       }
 
@@ -382215,43 +382194,13 @@
       browser_canvas.height = 480
       browser_wrapper.appendChild(browser_canvas)
 
-      browser_picker = Browser_Element(
-        "button",
-        "position:absolute;left:0;top:0;right:0;bottom:0;width:20vmin;" +
-          "height:20vmin;margin:auto;padding:0;cursor:pointer;" +
-          "background-color:transparent;border:0;outline:0"
-      )
-      browser_picker.setAttribute("aria-label", "Choose the game zip")
-      browser_picker.title = "Choose the zip with the valve and cstrike folders"
-      browser_picker.innerHTML = BROWSER_PICKER_SVG
-      browser_picker.addEventListener("click", Browser_OnPick, false)
-      browser_wrapper.appendChild(browser_picker)
-
-      browser_hint = Browser_Element(
-        "div",
-        "position:absolute;left:0;right:0;top:50%;margin-top:12vmin;" +
-          "text-align:center;font-family:Arial,sans-serif;font-size:14px;" +
-          "color:#aaa;pointer-events:none"
-      )
-      browser_hint.textContent =
-        "Choose a zip with the valve and cstrike folders of the game"
-      browser_wrapper.appendChild(browser_hint)
-
-      browser_input = Browser_Element("input", "display:none")
-      browser_input.type = "file"
-      browser_input.accept = ".zip,application/zip"
-      browser_input.addEventListener("change", Browser_OnFile, false)
-      browser_wrapper.appendChild(browser_input)
-
       Browser_MakeMessageBox()
 
       container.appendChild(browser_wrapper)
 
       Host_WebListen()
 
-      if (config.gameFile !== undefined) {
-        Browser_Start(new Uint8Array(config.gameFile))
-      }
+      Browser_Start(new Uint8Array(config.gameFile))
     }
 
     // JS only: the message box of Platform_MessageBox (hidden)
@@ -382323,53 +382272,6 @@
       browser_msgbox.style.display = "none"
     }
 
-    // JS only: the click on the button: the file dialog of the browser
-    function Browser_OnPick() {
-      SNDDMA_BrowserGesture()
-      browser_picker.blur()
-      browser_input.click()
-    }
-
-    // JS only: the file the player picked
-    function Browser_OnFile() {
-      var file = browser_input.files ? browser_input.files[0] : null
-      var reader
-
-      if (!file) {
-        return
-      }
-
-      if (file.name.toLowerCase().slice(-4) !== ".zip") {
-        browser_input.value = ""
-        Browser_ShowMessage(
-          "Counter-Strike",
-          "Choose a zip file with the valve and cstrike folders of the game.",
-          false
-        )
-        return
-      }
-
-      browser_picker.style.display = "none"
-      browser_hint.style.display = "none"
-
-      reader = new FileReader()
-      reader.addEventListener("load", Browser_OnFileLoaded, false)
-      reader.addEventListener("error", Browser_OnFileError, false)
-      reader.readAsArrayBuffer(file)
-    }
-
-    function Browser_OnFileLoaded(e) {
-      Browser_Start(new Uint8Array(e.target.result))
-    }
-
-    function Browser_OnFileError() {
-      Browser_ShowMessage(
-        "Counter-Strike",
-        "The browser could not read the file.",
-        true
-      )
-    }
-
     // JS only: keeps the zip and starts the engine, once the page showed that
     // it is loading
     function Browser_Start(bytes) {
@@ -382379,9 +382281,6 @@
       if (browser_config.args) {
         browser_argv = browser_argv.concat(browser_config.args)
       }
-
-      browser_picker.style.display = "none"
-      browser_hint.style.display = "none"
 
       globals.window.setTimeout(Browser_Run, 50)
     }
