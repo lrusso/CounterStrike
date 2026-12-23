@@ -184,6 +184,40 @@
   // ---------------------------------------------------------------------------
   // Arrays (the generated structs use these, see sdk/)
 
+  // JS only: the Arrays of numbers and V8. V8 keeps the elements of an Array of
+  // numbers unboxed (as small integers, or as doubles) as long as no code that
+  // reads or writes it also reads or writes Arrays of other values: once its
+  // code has seen both, V8 makes the Array of numbers an Array of any values
+  // (a read is enough), and from then on every number stored into it that is
+  // not a small integer is a new object on the heap. One such Array passed to
+  // a helper of all the vectors (VectorCopy, DotProduct...) turns every vector
+  // that helper gets into one: before this, nearly every vector of the game was
+  // so, and the boxed numbers were most of its garbage (about 40 MB a second).
+  // The values are the same in every form. So the helpers below that get
+  // Arrays of numbers and Arrays of objects, strings or arrays (Q_array,
+  // Q_copyarray, Q_cleararray, Q_fill) give the Arrays of numbers a loop of
+  // their own: the same code, in another function. Code that gets both kinds
+  // must do the same: never read or write an Array of numbers where Arrays of
+  // other values are read or written.
+
+  // Q_isnumarray(arr): whether arr is an Array whose first element is a number
+  // (a C array of numbers). Array.prototype.some reads the element: a read of
+  // arr[0] here would be the shared code above.
+  var q_isnumarray_type = ""
+
+  function q_isnumarray_probe(x) {
+    q_isnumarray_type = typeof x
+    return true
+  }
+
+  function Q_isnumarray(arr) {
+    q_isnumarray_type = ""
+    if (Array.isArray(arr)) {
+      Array.prototype.some.call(arr, q_isnumarray_probe)
+    }
+    return q_isnumarray_type === "number"
+  }
+
   // Q_array(n, init): an Array of n elements; init is a value, or a function
   // called for every element (nested arrays, structs). Throws if n is not a
   // number (a constant used before its file was loaded, see PORTING.md, "Load
@@ -193,6 +227,11 @@
     var i
     if (typeof n !== "number" || n !== n || n < 0) {
       throw new Error("Q_array: bad size " + n)
+    }
+    // JS: an Array of numbers is made by Q_numarray (see Q_isnumarray): V8
+    // gives each "new Array" the form of the Arrays it made before
+    if (typeof init === "number") {
+      return Q_numarray(n, init)
     }
     a = new Array(n)
     if (typeof init === "function") {
@@ -207,10 +246,54 @@
     return a
   }
 
+  // JS only: Q_array(n, init) for a number init. The Array is made an Array of
+  // doubles (the 0.5, which the loop then overwrites), even for a C array of
+  // integers: V8 makes a new object at every read of a double where it also
+  // reads Arrays of small integers, so all the Arrays of numbers are of one form
+  function Q_numarray(n, init) {
+    var a = new Array(n)
+    var i
+    if (n > 0) {
+      a[0] = 0.5
+    }
+    for (i = 0; i < n; i++) {
+      a[i] = init
+    }
+    return a
+  }
+
   // Q_copyarray(dst, src): memcpy of an embedded C array: copies the elements
   // into dst (nested arrays and structs element by element, never by
   // reference).
   function Q_copyarray(dst, src) {
+    var n = dst.length < src.length ? dst.length : src.length
+    // JS: an Array of numbers has the same loop in a function of its own (see
+    // Q_isnumarray)
+    if (Q_isnumarray(dst)) {
+      Q_copynumbers(dst, src)
+      return
+    }
+    for (var i = 0; i < n; i++) {
+      var d = dst[i]
+      var s = src[i]
+      if (d !== null && typeof d === "object") {
+        if (typeof d.copyFrom === "function") {
+          d.copyFrom(s)
+        } else {
+          Q_copyarray(d, s)
+        }
+      } else {
+        dst[i] = s
+      }
+    }
+  }
+
+  // JS only: Q_copynumbers(dst, src) is Q_copyarray for an Array of numbers
+  // (see Q_isnumarray): the same loop, in a function of its own. Hot code that
+  // copies a C array of numbers (byte, short, int, float...) calls it directly:
+  // the same result, without the look at the first element, which costs a new
+  // object when that element is not a small integer.
+  function Q_copynumbers(dst, src) {
     var n = dst.length < src.length ? dst.length : src.length
     for (var i = 0; i < n; i++) {
       var d = dst[i]
@@ -241,6 +324,29 @@
   // Q_cleararray(arr, value): memset 0 of an embedded C array (nested arrays and
   // structs too).
   function Q_cleararray(arr, value) {
+    // JS: an Array of numbers has the same loop in a function of its own (see
+    // Q_isnumarray)
+    if (Q_isnumarray(arr)) {
+      Q_clearnumbers(arr, value)
+      return
+    }
+    for (var i = 0; i < arr.length; i++) {
+      var d = arr[i]
+      if (d !== null && typeof d === "object") {
+        if (typeof d.clear === "function") {
+          d.clear()
+        } else {
+          Q_cleararray(d, value)
+        }
+      } else {
+        arr[i] = value
+      }
+    }
+  }
+
+  // JS only: Q_clearnumbers(arr, value) is Q_cleararray for an Array of numbers
+  // (see Q_isnumarray and Q_copynumbers)
+  function Q_clearnumbers(arr, value) {
     for (var i = 0; i < arr.length; i++) {
       var d = arr[i]
       if (d !== null && typeof d === "object") {
@@ -295,7 +401,9 @@
   //   send buffer at every call, several times a frame: with the loop, a frame
   //   of de_aztec with 9 bots took 11.3 ms of JavaScript instead of 4.0 ms;
   // - Arrays (of pointers, of numbers) have their own loop, 4 times faster
-  //   than the shared one (R_DrawWorld clears 16,640 pointers a frame).
+  //   than the shared one (R_DrawWorld clears 16,640 pointers a frame); a
+  //   number into an empty Array or an Array of numbers has another one (see
+  //   Q_isnumarray).
   var Q_FILL_ZEROS_SIZE = 65536
   var q_fill_zeros = new Uint8Array(Q_FILL_ZEROS_SIZE)
 
@@ -308,6 +416,10 @@
     var n
     var i
     if (size === undefined) {
+      if (typeof value === "number" && (arr.length === 0 || Q_isnumarray(arr))) {
+        q_fillnumbers(arr, value, s, e)
+        return arr
+      }
       for (i = s; i < e; i++) {
         arr[i] = value
       }
@@ -343,6 +455,15 @@
       arr[i] = value
     }
     return arr
+  }
+
+  // JS only: the loop of Q_fill for a number into an Array of numbers (see
+  // Q_isnumarray)
+  function q_fillnumbers(arr, value, s, e) {
+    var i
+    for (i = s; i < e; i++) {
+      arr[i] = value
+    }
   }
 
   // Q_memcpy(dst, dstofs, src, srcofs, n): memcpy between typed arrays.
@@ -8587,9 +8708,14 @@
     out[2] = input[2][3]
   }
 
+  // JS: the locals mat and origin, made once (the function does not call itself;
+  // Matrix3x4_FromOriginQuat writes all of mat, and nothing writes origin)
+  var QuaternionAngle_mat = matrix3x4()
+  var QuaternionAngle_origin = [0, 0, 0]
+
   function QuaternionAngle(q, angles) {
-    var mat = matrix3x4()
-    var origin = [0, 0, 0]
+    var mat = QuaternionAngle_mat
+    var origin = QuaternionAngle_origin
     Matrix3x4_FromOriginQuat(mat, q, origin)
     Matrix3x4_AnglesFromMatrix(mat, angles)
   }
@@ -9959,7 +10085,9 @@
   latchedvars_t.prototype.copyFrom = function (src) {
     this.prevanimtime = src.prevanimtime
     this.sequencetime = src.sequencetime
-    Q_copyarray(this.prevseqblending, src.prevseqblending)
+    // JS: Q_copynumbers and Q_clearnumbers are Q_copyarray and Q_cleararray for
+    // Arrays of numbers (speed)
+    Q_copynumbers(this.prevseqblending, src.prevseqblending)
     this.prevorigin[0] = src.prevorigin[0]
     this.prevorigin[1] = src.prevorigin[1]
     this.prevorigin[2] = src.prevorigin[2]
@@ -9968,13 +10096,13 @@
     this.prevangles[2] = src.prevangles[2]
     this.prevsequence = src.prevsequence
     this.prevframe = src.prevframe
-    Q_copyarray(this.prevcontroller, src.prevcontroller)
-    Q_copyarray(this.prevblending, src.prevblending)
+    Q_copynumbers(this.prevcontroller, src.prevcontroller)
+    Q_copynumbers(this.prevblending, src.prevblending)
   }
   latchedvars_t.prototype.clear = function () {
     this.prevanimtime = 0
     this.sequencetime = 0
-    Q_cleararray(this.prevseqblending, 0)
+    Q_clearnumbers(this.prevseqblending, 0) // JS: see copyFrom
     this.prevorigin[0] = 0
     this.prevorigin[1] = 0
     this.prevorigin[2] = 0
@@ -9983,8 +10111,8 @@
     this.prevangles[2] = 0
     this.prevsequence = 0
     this.prevframe = 0
-    Q_cleararray(this.prevcontroller, 0)
-    Q_cleararray(this.prevblending, 0)
+    Q_clearnumbers(this.prevcontroller, 0)
+    Q_clearnumbers(this.prevblending, 0)
   }
 
   // struct position_history_t (common/cl_entity.h)
@@ -11515,8 +11643,10 @@
     this.animtime = src.animtime
     this.framerate = src.framerate
     this.body = src.body
-    Q_copyarray(this.controller, src.controller)
-    Q_copyarray(this.blending, src.blending)
+    // JS: Q_copynumbers and Q_clearnumbers are Q_copyarray and Q_cleararray for
+    // Arrays of numbers (speed)
+    Q_copynumbers(this.controller, src.controller)
+    Q_copynumbers(this.blending, src.blending)
     this.velocity[0] = src.velocity[0]
     this.velocity[1] = src.velocity[1]
     this.velocity[2] = src.velocity[2]
@@ -11603,8 +11733,8 @@
     this.animtime = 0
     this.framerate = 0
     this.body = 0
-    Q_cleararray(this.controller, 0)
-    Q_cleararray(this.blending, 0)
+    Q_clearnumbers(this.controller, 0) // JS: see copyFrom
+    Q_clearnumbers(this.blending, 0)
     this.velocity[0] = 0
     this.velocity[1] = 0
     this.velocity[2] = 0
@@ -21390,6 +21520,8 @@
     // - The small files of the cache share big buffers (memfs_cachealloc),
     //   and the files of the zip with the same bytes share them, in the zip
     //   and in the cache (memfs_compact).
+    // - The WADs drop the textures that no map of the zip takes, once the
+    //   menu shows (memfs_trimstep).
 
     var O_RDONLY = 0
     var O_WRONLY = 1
@@ -21510,6 +21642,15 @@
     var memfs_compacting = false // memfs_compact runs after the WADs of memfs_preload
     var memfs_chunks = [] // the chunks that take more files, oldest first
     var memfs_playing = false // from memfs_release to memfs_prefetchagain
+
+    // memfs_trimstep: 0 not yet, 1 to start (after memfs_compact), 2 reading
+    // the maps, 3 trimming the WADs, 4 done
+    var memfs_trimming = 0
+    var memfs_trimnodes = null // the .bsp files left to read, then the WADs
+    var memfs_trimnames = null // the textures that the maps take (W_WebName)
+    var memfs_trimstate = null // the Q_InflateBegin state of the .bsp read
+    var memfs_trimbuf = null // the bytes of a deflated .bsp (memfs_trimread)
+    var memfs_trimmax = 0 // the size of the biggest one
 
     function strerror(e) {
       switch (e) {
@@ -22192,6 +22333,293 @@
       }
     }
 
+    /*
+    ====================
+    memfs_trim
+
+    JS only: a WAD of memfs_pin drops the textures whose names are not in
+    names (W_WebName -> true): they become holes (memfs_sparse), which read
+    as zeros. A WAD that would drop less than a quarter of its bytes stays as
+    it is: its new copy would cost more than it saves, while the old one
+    waits for the garbage collector.
+    ====================
+    */
+    function memfs_trim(node, names) {
+      var lumps = W_WebLumps(memfs_wadreader(node), node.size)
+      var holes = node.sparse ? node.sparse.holes : new Int32Array(0)
+      var parts = holes.length / 2
+      var list = []
+      var dropped = false
+      var start
+      var end
+      var skip
+      var data
+      var pos
+      var to
+      var i
+      var k
+      var n
+
+      if (!lumps) {
+        return
+      }
+
+      // the holes and the textures that no map takes, both in the order of
+      // the file (a texture holds its hole): one list, joined where they
+      // meet
+      i = 0
+      k = 0
+      while (1) {
+        while (i < lumps.length && (lumps[i] < 0 || names[lumps[i + 2]])) {
+          i = i + 3
+        }
+        if (i < lumps.length && (k >= parts || lumps[i] <= holes[2 * k])) {
+          start = lumps[i]
+          end = lumps[i + 1]
+          i = i + 3
+          dropped = true
+        } else if (k < parts) {
+          start = holes[2 * k]
+          end = holes[2 * k + 1]
+          k = k + 1
+        } else {
+          break
+        }
+
+        n = list.length
+        if (n && start <= list[n - 1]) {
+          if (end > list[n - 1]) {
+            list[n - 1] = end
+          }
+        } else {
+          list.push(start, end)
+        }
+      }
+
+      if (!dropped) {
+        return // every texture is taken
+      }
+
+      holes = new Int32Array(list)
+      skip = new Int32Array(holes.length / 2 + 1)
+      for (k = 0; k < holes.length / 2; k++) {
+        skip[k + 1] = skip[k] + holes[2 * k + 1] - holes[2 * k]
+      }
+
+      if (
+        (node.data.length - node.size + skip[holes.length / 2]) * 4 <
+        node.data.length
+      ) {
+        return
+      }
+
+      // the bytes that stay, from the ones kept now
+      data = new Uint8Array(node.size - skip[holes.length / 2])
+      pos = 0
+      for (k = 0; k <= holes.length / 2; k++) {
+        to = k < holes.length / 2 ? holes[2 * k] : node.size
+        memfs_wadread(node, pos, data, pos - skip[k], to - pos)
+        if (k < holes.length / 2) {
+          pos = holes[2 * k + 1]
+        }
+      }
+
+      node.data = data
+      node.sparse = new memfs_sparse_t(holes, skip)
+    }
+
+    // JS only: reads count bytes at pos of a WAD of memfs_pin into buf at
+    // bufofs
+    function memfs_wadread(node, pos, buf, bufofs, count) {
+      if (node.sparse) {
+        memfs_sparseread(node, pos, buf, bufofs, count)
+      } else {
+        Q_memcpy(buf, bufofs, node.data, pos, count)
+      }
+    }
+
+    // JS only: the read(pos, count) of W_WebLumps for a WAD of memfs_pin
+    function memfs_wadreader(node) {
+      return function (pos, count) {
+        var buf = new Uint8Array(count)
+
+        memfs_wadread(node, pos, buf, 0, count)
+        return buf
+      }
+    }
+
+    // JS only: the bytes of the file node for memfs_trimstep: in memory or in
+    // the zip, or null while they are inflated (a few blocks a call). A file
+    // that can't be read gives none (the engine can't read it either).
+    function memfs_trimread(node) {
+      var state = memfs_trimstate
+      var status
+
+      if (node.zipofs < 0 || node.cache) {
+        memfs_trimstate = null
+        return node.zipofs < 0 ? node.data.subarray(0, node.size) : node.cache
+      }
+
+      if (
+        !memfs_dataofs(node) ||
+        node.dataofs + node.compsize > memfs_zip.length ||
+        (node.method !== 0 && node.method !== 8)
+      ) {
+        memfs_trimstate = null
+        return new Uint8Array(0)
+      }
+
+      if (node.method === 0) {
+        memfs_trimstate = null
+        return memfs_zip.subarray(node.dataofs, node.dataofs + node.size)
+      }
+
+      if (!state) {
+        if (!memfs_trimbuf) {
+          memfs_trimbuf = new Uint8Array(memfs_trimmax)
+        }
+        state = Q_InflateBegin(
+          memfs_zip,
+          node.dataofs,
+          node.compsize,
+          memfs_trimbuf,
+          0,
+          node.size
+        )
+        memfs_trimstate = state
+      }
+
+      status = Q_InflateStep(state, MEMFS_PREFETCH_BYTES)
+      if (status === Q_INFLATE_OK) {
+        return null
+      }
+
+      memfs_trimstate = null
+      if (status === Q_INFLATE_STREAM_END && state.out === node.size) {
+        return memfs_trimbuf.subarray(0, node.size)
+      }
+      return new Uint8Array(0)
+    }
+
+    // JS only: the first step of memfs_trimstep: the .bsp files of the tree,
+    // the WADs of memfs_pin, and the names of the decals (the lumps of
+    // decals.wad, which the engine looks for by name in every WAD,
+    // Host_InitDecals). Nothing to do when the zip has another archive (a
+    // .pk3 or a .pak can hold maps).
+    function memfs_trimbegin() {
+      var dirs = [memfs_root]
+      var bsps = []
+      var wads = []
+      var names = Object.create(null)
+      var lumps
+      var dir
+      var node
+      var name
+      var i
+
+      memfs_trimming = 4
+
+      while (dirs.length) {
+        dir = dirs.pop()
+        for (name in dir.children) {
+          node = dir.children[name]
+          if (node.isdir) {
+            dirs.push(node)
+          } else if (
+            /\.(pk3|pak)$/i.test(name) &&
+            !(dir === memfs_root && name === EXTRAS_PK3 && node.zipofs < 0)
+          ) {
+            return
+          } else if (/\.bsp$/i.test(name)) {
+            bsps.push(node)
+            if (node.size > memfs_trimmax) {
+              memfs_trimmax = node.size
+            }
+          } else if (node.pin && node.zipofs < 0) {
+            wads.push(node)
+            if (!Q_stricmp(name, "decals.wad")) {
+              lumps = W_WebLumps(memfs_wadreader(node), node.size)
+              for (i = 0; lumps && i < lumps.length; i = i + 3) {
+                names[lumps[i + 2]] = true
+              }
+            }
+          }
+        }
+      }
+
+      memfs_trimnodes = bsps.concat(wads)
+      memfs_trimnames = names
+      memfs_trimming = 2
+    }
+
+    /*
+    ====================
+    memfs_trimstep
+
+    JS only: the WADs pinned by memfs_preload hold every texture (74 MB in
+    Counter Strike.zip), but the maps take about half of them. The engine
+    looks for a texture of a WAD only by its name: the textures of a map
+    (the names of the lump of the textures of its .bsp file, Mod_LoadTexture)
+    and the decals (Host_InitDecals). So once the menu shows (the steps of
+    memfs_prefetchstep, after its queue), this reads the textures of every
+    .bsp file of the tree (a deflated one is inflated a few blocks at a time,
+    then dropped), then each WAD drops the textures that none of them takes
+    (memfs_trim). Nothing changes when the zip has another archive, or a map
+    whose textures can't be read. Works for about ms milliseconds from start
+    (memfs_clock); true while some work is left.
+    ====================
+    */
+    function memfs_trimstep(start, ms) {
+      var node
+      var data
+
+      while (memfs_trimming > 0 && memfs_trimming < 4) {
+        if (memfs_clock() - start >= ms) {
+          return true
+        }
+
+        if (memfs_trimming === 1) {
+          memfs_trimbegin()
+          continue
+        }
+
+        node = memfs_trimnodes.length ? memfs_trimnodes[0] : null
+        if (memfs_trimming === 2 && node && /\.bsp$/i.test(node.name)) {
+          data = memfs_trimread(node)
+          if (data) {
+            memfs_trimnodes.shift()
+            if (!W_WebMapTextures(data, memfs_trimnames)) {
+              memfs_trimming = 4 // the WADs stay whole
+            }
+          }
+        } else if (node) {
+          // the maps are read: the WADs, one a step
+          memfs_trimming = 3
+          memfs_trimpause()
+          memfs_trimnodes.shift()
+          if (node.pin && node.zipofs < 0) {
+            memfs_trim(node, memfs_trimnames)
+          }
+        } else {
+          memfs_trimming = 4
+        }
+      }
+
+      // done: what it held goes
+      memfs_trimnodes = null
+      memfs_trimnames = null
+      memfs_trimpause()
+      return false
+    }
+
+    // JS only: the game plays (memfs_release): the .bsp being read by
+    // memfs_trimstep is read again from its start at the next step, so its
+    // bytes are not kept while the game plays
+    function memfs_trimpause() {
+      memfs_trimstate = null
+      memfs_trimbuf = null
+    }
+
     // the inflated bytes of a deflated file of the zip, or null
     function memfs_getcache(node) {
       var data
@@ -22405,6 +22833,7 @@
       }
       memfs_readlist = []
       memfs_playing = true
+      memfs_trimpause()
     }
 
     /*
@@ -22448,6 +22877,7 @@
       if (!queued && memfs_compacting) {
         memfs_compacting = false
         memfs_compact()
+        memfs_trimming = 1 // memfs_trimstep, at the next steps (the menu)
         return false
       }
 
@@ -22495,6 +22925,11 @@
         if (memfs_clock() - start >= ms) {
           break
         }
+      }
+
+      // the queue is done: the WADs drop the textures that no map takes
+      if (!memfs_prefetchq.length && memfs_trimstep(start, ms)) {
+        return true
       }
 
       return memfs_prefetchq.length > 0 || memfs_compacting
@@ -28494,6 +28929,207 @@
       return unread.length ? unread : null
     }
 
+    // JS only: a name of a lump, or a name that the engine looks for in the
+    // WADs, in one form: lower case, at most 15 characters, "!" for "*". A
+    // lump that W_FindLump finds for a name (W_Open's name of the lump, the
+    // name of the file without its folder and extension) has the same form.
+    function W_WebName(name) {
+      return Q_strlwr(name.substring(0, 15)).replace(/\*/g, "!")
+    }
+
+    /*
+    ===========
+    W_WebLumps
+
+    JS only: the lumps of a WAD, for memfs_trim: read(pos, count) gives
+    count bytes of the file at pos (its header and its table), size is the
+    size of the file. Three items a lump, in the order of the file: where
+    the lump starts and ends in the file (-1 and -1 for one that must stay
+    whole: not a texture, or one that the header, the table or another lump
+    overlaps), and its name (W_WebName). Null for a file that W_WebUnread
+    does not read as a WAD.
+    ===========
+    */
+    function W_WebLumps(read, size) {
+      var lumps = []
+      var order = []
+      var sorted = true
+      var header
+      var table
+      var view
+      var numlumps
+      var infotableofs
+      var count
+      var starts
+      var ends
+      var types
+      var maxend
+      var next
+      var start
+      var end
+      var i
+      var j
+
+      if (size < DWADINFO_SIZE) {
+        return null
+      }
+
+      header = read(0, DWADINFO_SIZE)
+      view = new DataView(header.buffer, header.byteOffset, header.byteLength)
+      numlumps = view.getInt32(4, true)
+      infotableofs = view.getInt32(8, true)
+
+      if (
+        (view.getInt32(0, true) !== IDWAD2HEADER &&
+          view.getInt32(0, true) !== IDWAD3HEADER) ||
+        numlumps <= 0 ||
+        infotableofs < 0 ||
+        numlumps > (((size - infotableofs) / DLUMPINFO_SIZE) | 0)
+      ) {
+        return null
+      }
+
+      table = read(infotableofs, numlumps * DLUMPINFO_SIZE)
+      view = new DataView(table.buffer, table.byteOffset, table.byteLength)
+
+      // the header, the lumps and the table, as in W_WebUnread
+      count = numlumps + 2
+      starts = new Float64Array(count)
+      ends = new Float64Array(count)
+      types = new Int8Array(count)
+      ends[0] = DWADINFO_SIZE
+      for (i = 1; i <= numlumps; i++) {
+        starts[i] = view.getInt32((i - 1) * DLUMPINFO_SIZE, true)
+        ends[i] = starts[i] + view.getInt32((i - 1) * DLUMPINFO_SIZE + 4, true)
+        types[i] = view.getInt8((i - 1) * DLUMPINFO_SIZE + 12)
+      }
+      starts[count - 1] = infotableofs
+      ends[count - 1] = infotableofs + numlumps * DLUMPINFO_SIZE
+
+      for (i = 0; i < count; i++) {
+        order.push(i)
+        if (
+          i &&
+          (starts[i] < starts[i - 1] ||
+            (starts[i] === starts[i - 1] && ends[i] < ends[i - 1]))
+        ) {
+          sorted = false
+        }
+      }
+      if (!sorted) {
+        order.sort(function (a, b) {
+          return starts[a] - starts[b] || ends[a] - ends[b]
+        })
+      }
+
+      maxend = 0
+      for (i = 0; i < count; i++) {
+        j = order[i]
+        start = starts[j]
+        end = ends[j]
+        next = i + 1 < count ? starts[order[i + 1]] : size
+
+        if (j > 0 && j < count - 1) {
+          if (
+            types[j] === TYP_MIPTEX &&
+            start >= maxend &&
+            end <= next &&
+            end > start
+          ) {
+            lumps.push(start, end)
+          } else {
+            lumps.push(-1, -1)
+          }
+          lumps.push(W_WebName(Q_CString(table, (j - 1) * DLUMPINFO_SIZE + 16, 16)))
+        }
+
+        if (end > maxend) {
+          maxend = end
+        }
+      }
+
+      return lumps
+    }
+
+    /*
+    ===========
+    W_WebMapTextures
+
+    JS only: puts into names (an object, W_WebName -> true) the names of the
+    textures that the engine may look for in the WADs for a map, bsp the
+    bytes of its .bsp file (Mod_LoadTexture and Mod_LoadTextureFromWadList,
+    mod_bmodel.c): every texture of its lump of textures, the ones with
+    pixels of their own too (r_wadtextures 1 looks for them all), by the name
+    of the texture and by the name of the lump that W_FindLump looks for.
+    Returns false when it can't read the lump of the textures of a map that
+    the engine loads: the WADs must then stay whole.
+    ===========
+    */
+    function W_WebMapTextures(bsp, names) {
+      var view
+      var version
+      var lumpofs
+      var lumplen
+      var nummiptex
+      var dataofs
+      var name
+      var i
+
+      if (bsp.length < 4) {
+        return true // not a map: the engine reads no texture for it
+      }
+
+      view = new DataView(bsp.buffer, bsp.byteOffset, bsp.length)
+      version = view.getInt32(0, true)
+      if (
+        version !== Q1BSP_VERSION &&
+        version !== HLBSP_VERSION &&
+        version !== QBSP2_VERSION
+      ) {
+        return true
+      }
+
+      if (bsp.length < 4 + HEADER_LUMPS * 8) {
+        return false
+      }
+
+      lumpofs = view.getInt32(4 + LUMP_TEXTURES * 8, true)
+      lumplen = view.getInt32(4 + LUMP_TEXTURES * 8 + 4, true)
+      if (!lumplen) {
+        return true // no textures
+      }
+      if (lumpofs < 0 || lumplen < 4 || lumpofs + 4 > bsp.length) {
+        return false
+      }
+
+      nummiptex = view.getInt32(lumpofs, true)
+      if (nummiptex < 0 || lumpofs + 4 + nummiptex * 4 > bsp.length) {
+        return false
+      }
+
+      for (i = 0; i < nummiptex; i++) {
+        dataofs = view.getInt32(lumpofs + 4 + i * 4, true)
+        // no data, or past the end of the file: a default texture
+        // (Mod_GetMipTexForTexture)
+        if (
+          dataofs === -1 ||
+          lumpofs + dataofs < 0 ||
+          lumpofs + dataofs + W_WEB_SIZEOF_MIP > bsp.length
+        ) {
+          continue
+        }
+
+        name = Q_CString(bsp, lumpofs + dataofs, 16)
+        if (name === "") {
+          name = Q_snprintf(16, "miptex_%i", i)
+        }
+        names[W_WebName(name)] = true
+        names[W_WebName(COM_FileBase(name + ".mip", MAX_STRING))] = true
+      }
+
+      return true
+    }
+
     //### filesystem/zip.js #######################################################
     /*
     zip.c - ZIP support for filesystem
@@ -33118,6 +33754,8 @@
       // the vertices of the frame instead, and the browser shows the canvas
       // when the frame returns: draw what is left before R_EndFrame swaps
       WebGL_Change()
+      WebGL_TouchTextures()
+      WebGL_UnpackIdle() // JS only: see WEBGL_UNPACK_IDLE
     }
 
     function GL2_ShimInstall() {
@@ -33849,7 +34487,10 @@
     R_RecursiveLightPoint
     =================
     */
-    // JS: cv is the colorVec to fill
+    // JS: cv is the colorVec to fill. The local tbn, used only after the
+    // recursion, is made once
+    var R_RecursiveLightPoint_tbn = matrix3x4()
+
     function R_RecursiveLightPoint(model, node, p1f, p2f, cv, start, end) {
       var front
       var back
@@ -33950,7 +34591,7 @@
         // surf.info.deluxemap
         var lm = (Q_rint(dt) * smax + Q_rint(ds)) * 3
         var dm = -1
-        var tbn = matrix3x4()
+        var tbn = R_RecursiveLightPoint_tbn
 
         if (surf.info.deluxemap) {
           var faceNormal = [0, 0, 0]
@@ -34034,6 +34675,13 @@
     check bspmodels to get light from
     =================
     */
+    // JS: the locals offset, start_l, end_l and cv, made once (the function does
+    // not call itself, and each is written before it is read)
+    var R_LightVecInternal_offset = [0, 0, 0]
+    var R_LightVecInternal_start_l = [0, 0, 0]
+    var R_LightVecInternal_end_l = [0, 0, 0]
+    var R_LightVecInternal_cv = new colorVec()
+
     // JS: returns a new colorVec
     function R_LightVecInternal(start, end, lspot, lvec) {
       if (lspot) {
@@ -34056,10 +34704,10 @@
 
       var last_fraction = 1.0
       var max_ents = r_lighting_extended.value ? MAX_PHYSENTS : 1 // get light from bmodels too
-      var offset = [0, 0, 0]
-      var start_l = [0, 0, 0]
-      var end_l = [0, 0, 0]
-      var cv = new colorVec()
+      var offset = R_LightVecInternal_offset
+      var start_l = R_LightVecInternal_start_l
+      var end_l = R_LightVecInternal_end_l
+      var cv = R_LightVecInternal_cv
 
       // check all the bsp-models
       for (var i = 0; i < max_ents; i++) {
@@ -34170,6 +34818,19 @@
 
     ===============
     */
+    // JS: the local vectors and the first colorVec of R_EntityDynamicLight, made
+    // once (the function does not call itself, nothing keeps them after it,
+    // and each is written before it is read)
+    var R_EntityDynamicLight_lightDir = [0, 0, 0]
+    var R_EntityDynamicLight_origin = [0, 0, 0]
+    var R_EntityDynamicLight_vecSrc = [0, 0, 0]
+    var R_EntityDynamicLight_vecEnd = [0, 0, 0]
+    var R_EntityDynamicLight_light = new colorVec()
+    var R_EntityDynamicLight_skyvec = [0, 0, 0]
+    var R_EntityDynamicLight_grad = [0, 0, 0, 0]
+    var R_EntityDynamicLight_finalLight = [0, 0, 0]
+    var R_EntityDynamicLight_dist = [0, 0, 0]
+
     function R_EntityDynamicLight(
       ent,
       plight,
@@ -34196,7 +34857,7 @@
       }
 
       var mv = gp_movevars
-      var lightDir = [0, 0, 0]
+      var lightDir = R_EntityDynamicLight_lightDir
 
       // determine plane to get lightvalues from: ceil or floor
       if (FBitSet(ent.curstate.effects, EF_INVLIGHT)) {
@@ -34205,16 +34866,21 @@
         VectorSet(lightDir, 0.0, 0.0, -1.0)
       }
 
-      var origin = Vec3(ent.origin)
+      var origin = R_EntityDynamicLight_origin
+      VectorCopy(ent.origin, origin)
 
-      var vecSrc = [origin[0], origin[1], origin[2] - lightDir[2] * 8.0]
-      var vecEnd = [0, 0, 0]
+      var vecSrc = R_EntityDynamicLight_vecSrc
+      vecSrc[0] = origin[0]
+      vecSrc[1] = origin[1]
+      vecSrc[2] = origin[2] - lightDir[2] * 8.0
+      var vecEnd = R_EntityDynamicLight_vecEnd
+      VectorClear(vecEnd)
 
-      var light = new colorVec()
+      var light = R_EntityDynamicLight_light
       light.r = light.g = light.b = light.a = 0
 
       if (mv.skycolor[0] + mv.skycolor[1] + mv.skycolor[2] !== 0) {
-        var skyvec = [0, 0, 0]
+        var skyvec = R_EntityDynamicLight_skyvec
 
         if (FBitSet(gp_host.features, ENGINE_WRITE_LARGE_COORD)) {
           VectorScale(mv.skyvec, 65536.0, skyvec)
@@ -34252,7 +34918,7 @@
         light = R_LightVec(vecSrc, vecEnd, lightspot, lightvec)
 
         if (VectorIsNull(lightvec)) {
-          var grad = [0, 0, 0, 0]
+          var grad = R_EntityDynamicLight_grad
           var gcolor
 
           vecSrc[0] = vecSrc[0] - 16.0
@@ -34298,7 +34964,10 @@
         light.b = (light.b * (ent.curstate.iuser4 / 10.0)) >>> 0
       }
 
-      var finalLight = [light.r, light.g, light.b]
+      var finalLight = R_EntityDynamicLight_finalLight
+      finalLight[0] = light.r
+      finalLight[1] = light.g
+      finalLight[2] = light.b
       ent.cvFloorColor.copyFrom(light)
 
       var total = Q_max(Q_max(light.r, light.g), light.b)
@@ -34309,7 +34978,7 @@
       // scale lightdir by light intentsity
       VectorScale(lightDir, total, lightDir)
 
-      var dist = [0, 0, 0]
+      var dist = R_EntityDynamicLight_dist
       for (var lnum = 0; lnum < MAX_DLIGHTS; lnum++) {
         var dl = gp_dlights[lnum]
 
@@ -51035,13 +51704,31 @@
       this.flags = 0
     }
 
-    // JS only: a zeroed matrix3x4
+    // JS only: an Array of n vectors of size numbers, views into the flat
+    // Float64Array buf from its vector first on (the vector k is buf[size *
+    // (first + k)] to buf[size * (first + k) + size - 1]). The vectors that this
+    // file or the client game library write for every bone or vertex of each
+    // model every frame are such views: in Arrays, V8 made a heap number for
+    // each number written there (several MB of garbage a second in a match).
+    function R_StudioViews(buf, first, n, size) {
+      return Q_array(n, function (k) {
+        return buf.subarray(size * (first + k), size * (first + k) + size)
+      })
+    }
+
+    // JS only: an Array of n zeroed matrix3x4, whose rows are views into one
+    // Float64Array (see R_StudioViews; the client game library writes the
+    // matrices of the bones through IEngineStudio.StudioGetBoneTransform)
+    function R_StudioMatrix3x4Array(n) {
+      var buf = new Float64Array(n * 12)
+      return Q_array(n, function (i) {
+        return R_StudioViews(buf, 3 * i, 3, 4)
+      })
+    }
+
+    // JS only: a zeroed matrix3x4 (see R_StudioMatrix3x4Array)
     function R_StudioMatrix3x4() {
-      return [
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-      ]
+      return R_StudioMatrix3x4Array(1)[0]
     }
 
     // JS only: an Array of n vectors of size numbers
@@ -51057,8 +51744,14 @@
       return buf.subarray(3 * i, 3 * i + 3)
     }
 
+    // JS only: an Array of n zeroed vectors of 3 numbers, views into one
+    // Float64Array (see R_StudioViews)
+    function R_StudioVecViews(n) {
+      return R_StudioViews(new Float64Array(n * 3), 0, n, 3)
+    }
+
     // JS: the tables of vectors are Arrays of [x, y, z] (the vector functions
-    // work on them); the arrays of the drawelements renderer are typed arrays,
+    // work on them), or of views (see R_StudioViews); the arrays of the drawelements renderer are typed arrays,
     // one number per element (arrayverts 3 per vertex, arraycoord 2 per vertex,
     // arraycolor 4 per vertex), given to pglVertexPointer and friends.
     // verts and lightvalues, which R_StudioDrawPoints writes and reads for every
@@ -51081,15 +51774,15 @@
 
       // bones
       this.rotationmatrix = R_StudioMatrix3x4()
-      this.bonestransform = Q_array(MAXSTUDIOBONES, R_StudioMatrix3x4)
-      this.lighttransform = Q_array(MAXSTUDIOBONES, R_StudioMatrix3x4)
+      this.bonestransform = R_StudioMatrix3x4Array(MAXSTUDIOBONES)
+      this.lighttransform = R_StudioMatrix3x4Array(MAXSTUDIOBONES)
 
       // boneweighting stuff
-      this.worldtransform = Q_array(MAXSTUDIOBONES, R_StudioMatrix3x4)
+      this.worldtransform = R_StudioMatrix3x4Array(MAXSTUDIOBONES)
 
       // cached bones
-      this.cached_bonestransform = Q_array(MAXSTUDIOBONES, R_StudioMatrix3x4)
-      this.cached_lighttransform = Q_array(MAXSTUDIOBONES, R_StudioMatrix3x4)
+      this.cached_bonestransform = R_StudioMatrix3x4Array(MAXSTUDIOBONES)
+      this.cached_lighttransform = R_StudioMatrix3x4Array(MAXSTUDIOBONES)
       this.cached_bonenames = Q_array(MAXSTUDIOBONES, "") // char[MAXSTUDIOBONES][32]
       this.cached_numbones = 0 // number of bones in cache
 
@@ -51106,7 +51799,7 @@
       this.lightvec = [0, 0, 0] // averaging light direction
       this.lightspot = [0, 0, 0] // shadow spot
       this.lightcolor = [0, 0, 0] // averaging lightcolor
-      this.blightvec = R_StudioVecArray(MAXSTUDIOBONES, 3) // bone light vecs
+      this.blightvec = R_StudioVecViews(MAXSTUDIOBONES) // bone light vecs
       // precomputed lightvalues per each shared vertex of submodel
       this.lightvaluesbuf = new Float64Array(MAXSTUDIOVERTS * 3) // JS only
       this.lightvalues = []
@@ -51116,9 +51809,9 @@
       // texture coords for surface normals
       this.chrome = []
       // chrome vector "right" in bone reference frames
-      this.chromeright = R_StudioVecArray(MAXSTUDIOBONES, 3)
+      this.chromeright = R_StudioVecViews(MAXSTUDIOBONES)
       // chrome vector "up" in bone reference frames
-      this.chromeup = R_StudioVecArray(MAXSTUDIOBONES, 3)
+      this.chromeup = R_StudioVecViews(MAXSTUDIOBONES)
       // last time chrome vectors were updated
       this.chromeage = new Int32Array(MAXSTUDIOBONES)
 
@@ -51132,7 +51825,7 @@
       this.locallightcolor = R_StudioVecArray(MAX_LOCALLIGHTS, 3)
       this.lightpos = [] // vec4_t[MAXSTUDIOVERTS][MAX_LOCALLIGHTS]
       this.lightbonepos = Q_array(MAXSTUDIOBONES, function () {
-        return R_StudioVecArray(MAX_LOCALLIGHTS, 3)
+        return R_StudioVecViews(MAX_LOCALLIGHTS)
       }) // vec3_t[MAXSTUDIOBONES][MAX_LOCALLIGHTS]
       this.locallightR2 = Q_array(MAX_LOCALLIGHTS, 0)
 
@@ -51187,9 +51880,12 @@
     var g_nForceFaceFlags = 0
 
     // JS only: scratch vectors for a vertex or a normal of the Float32Arrays of
-    // a submodel (C passes a pointer into the file: pstudioverts[i])
-    var g_studio_vert = [0, 0, 0]
-    var g_studio_norm = [0, 0, 0]
+    // a submodel (C passes a pointer into the file: pstudioverts[i]). They are
+    // Float64Arrays: R_StudioDrawPoints writes every normal into one, and an
+    // Array of the same values made a heap number for each of them (about
+    // 3.5 MB of garbage a second in a match)
+    var g_studio_vert = new Float64Array(3)
+    var g_studio_norm = new Float64Array(3)
 
     // JS only: pstudioverts[i] (or pstudionorms[i]) as a vector: copies the 3
     // numbers at 3 * i of the Float32Array into out, and returns out.
@@ -51204,18 +51900,36 @@
     // normal (see studio_draw_state_t) at least count long, at most
     // MAXSTUDIOVERTS, with zeroed vectors as C's static arrays. They only grow,
     // so it makes vectors only the first time a model is the largest yet.
+    // The chrome coords and the vec4 of the local lights of the new vertices
+    // are views into two Float64Arrays made for them (see R_StudioViews).
     function R_StudioAllocVerts(count) {
+      var first = g_studio.verts.length
+      var chromebuf
+      var lightposbuf
       var i
 
       if (count > MAXSTUDIOVERTS) {
         count = MAXSTUDIOVERTS
       }
-      for (i = g_studio.verts.length; i < count; i++) {
+      if (count > first) {
+        chromebuf = new Float64Array((count - first) * 2)
+        lightposbuf = new Float64Array((count - first) * MAX_LOCALLIGHTS * 4)
+      }
+      for (i = first; i < count; i++) {
         g_studio.verts.push(R_StudioVecView(g_studio.vertsbuf, i))
         g_studio.norms.push(Q_array(3, 0))
         g_studio.lightvalues.push(R_StudioVecView(g_studio.lightvaluesbuf, i))
-        g_studio.chrome.push(Q_array(2, 0))
-        g_studio.lightpos.push(R_StudioVecArray(MAX_LOCALLIGHTS, 4))
+        g_studio.chrome.push(
+          chromebuf.subarray(2 * (i - first), 2 * (i - first) + 2)
+        )
+        g_studio.lightpos.push(
+          R_StudioViews(
+            lightposbuf,
+            (i - first) * MAX_LOCALLIGHTS,
+            MAX_LOCALLIGHTS,
+            4
+          )
+        )
       }
     }
 
@@ -51258,6 +51972,42 @@
       out[3 * i] = input[0] * scale
       out[3 * i + 1] = input[1] * scale
       out[3 * i + 2] = input[2] * scale
+    }
+
+    // JS only: Matrix3x4_VectorIRotate( input, v, out ) for the vectors of the
+    // bones (blightvec, chromeup, chromeright), with the same arithmetic. The
+    // shared one gets every kind of array from the whole port, and V8 made a
+    // heap number for each number it stored there, or read from a Float64Array
+    // (the vectors of this file that are views, see R_StudioViews, are given
+    // only to the helpers of this file)
+    function R_StudioVectorIRotate(input, v, out) {
+      var m0 = input[0]
+      var m1 = input[1]
+      var m2 = input[2]
+
+      out[0] = v[0] * m0[0] + v[1] * m1[0] + v[2] * m2[0]
+      out[1] = v[0] * m0[1] + v[1] * m1[1] + v[2] * m2[1]
+      out[2] = v[0] * m0[2] + v[1] * m1[2] + v[2] * m2[2]
+    }
+
+    // JS only: VectorNormalize( v ) and CrossProduct( a, b, c ) for the chrome
+    // vectors of R_StudioSetupChrome, with the same arithmetic (see
+    // R_StudioVectorIRotate; this one does not return the length)
+    function R_StudioVectorNormalize(v) {
+      var ilength = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+      if (ilength) {
+        ilength = 1.0 / ilength
+      }
+      v[0] = v[0] * ilength
+      v[1] = v[1] * ilength
+      v[2] = v[2] * ilength
+    }
+
+    function R_StudioCrossProduct(a, b, c) {
+      c[0] = a[1] * b[2] - a[2] * b[1]
+      c[1] = a[2] * b[0] - a[0] * b[2]
+      c[2] = a[0] * b[1] - a[1] * b[0]
     }
 
     // JS only: Matrix3x4_VectorTransform( input, verts[i], out[i] ), verts and
@@ -51332,6 +52082,15 @@
     Compute a full bounding box for current sequence
     ================
     */
+    // JS: the local vectors of R_StudioComputeBBox, made once (the function does
+    // not call itself, and every one is written before it is read)
+    var R_StudioComputeBBox_mins = [0, 0, 0]
+    var R_StudioComputeBBox_maxs = [0, 0, 0]
+    var R_StudioComputeBBox_studio_mins = [0, 0, 0]
+    var R_StudioComputeBBox_studio_maxs = [0, 0, 0]
+    var R_StudioComputeBBox_p1 = [0, 0, 0]
+    var R_StudioComputeBBox_p2 = [0, 0, 0]
+
     function R_StudioComputeBBox(bbox) {
       var e = RI.currententity
       var i
@@ -51340,8 +52099,8 @@
         return false
       }
 
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
+      var mins = R_StudioComputeBBox_mins
+      var maxs = R_StudioComputeBBox_maxs
       // check if we have valid mins\maxs
       if (
         !VectorIsNull(RI.currentmodel.mins) &&
@@ -51364,14 +52123,14 @@
       // add sequence box to the model box
       AddPointToBounds(pseqdesc.bbmin, mins, maxs)
       AddPointToBounds(pseqdesc.bbmax, mins, maxs)
-      var studio_mins = [0, 0, 0]
-      var studio_maxs = [0, 0, 0]
+      var studio_mins = R_StudioComputeBBox_studio_mins
+      var studio_maxs = R_StudioComputeBBox_studio_maxs
       ClearBounds(studio_mins, studio_maxs)
 
       // compute a full bounding box
       for (i = 0; i < 8; i++) {
-        var p1 = [0, 0, 0]
-        var p2 = [0, 0, 0]
+        var p1 = R_StudioComputeBBox_p1
+        var p2 = R_StudioComputeBBox_p2
         p1[0] = i & 1 ? mins[0] : maxs[0]
         p1[1] = i & 2 ? mins[1] : maxs[1]
         p1[2] = i & 4 ? mins[2] : maxs[2]
@@ -52470,30 +53229,39 @@
 
     ====================
     */
+    // JS: the locals chromeupvec, chromerightvec and tmp, made once (the function
+    // does not call itself), as Float64Arrays; the vector functions are the
+    // ones of this file (see R_StudioVectorIRotate), VectorNegate written out
+    var R_StudioSetupChrome_chromeupvec = new Float64Array(3)
+    var R_StudioSetupChrome_chromerightvec = new Float64Array(3)
+    var R_StudioSetupChrome_tmp = new Float64Array(3)
+
     function R_StudioSetupChrome(pchrome, bone, normal) {
       if (g_studio.chromeage[bone] !== g_studio.framecount) {
         // calculate vectors from the viewer to the bone. This roughly adjusts for position
-        var chromeupvec = [0, 0, 0] // g_studio.chrome t vector in world reference frame
-        var chromerightvec = [0, 0, 0] // g_studio.chrome s vector in world reference frame
-        var tmp = [0, 0, 0] // vector pointing at bone in world reference frame
+        var chromeupvec = R_StudioSetupChrome_chromeupvec // g_studio.chrome t vector in world reference frame
+        var chromerightvec = R_StudioSetupChrome_chromerightvec // g_studio.chrome s vector in world reference frame
+        var tmp = R_StudioSetupChrome_tmp // vector pointing at bone in world reference frame
 
-        VectorNegate(g_studio.chrome_origin, tmp)
+        tmp[0] = -g_studio.chrome_origin[0]
+        tmp[1] = -g_studio.chrome_origin[1]
+        tmp[2] = -g_studio.chrome_origin[2]
         tmp[0] = tmp[0] + g_studio.lighttransform[bone][0][3]
         tmp[1] = tmp[1] + g_studio.lighttransform[bone][1][3]
         tmp[2] = tmp[2] + g_studio.lighttransform[bone][2][3]
 
-        VectorNormalize(tmp)
-        CrossProduct(tmp, RI.vright, chromeupvec)
-        VectorNormalize(chromeupvec)
-        CrossProduct(chromeupvec, tmp, chromerightvec)
-        VectorNormalize(chromerightvec)
+        R_StudioVectorNormalize(tmp)
+        R_StudioCrossProduct(tmp, RI.vright, chromeupvec)
+        R_StudioVectorNormalize(chromeupvec)
+        R_StudioCrossProduct(chromeupvec, tmp, chromerightvec)
+        R_StudioVectorNormalize(chromerightvec)
 
-        Matrix3x4_VectorIRotate(
+        R_StudioVectorIRotate(
           g_studio.lighttransform[bone],
           chromeupvec,
           g_studio.chromeup[bone]
         )
-        Matrix3x4_VectorIRotate(
+        R_StudioVectorIRotate(
           g_studio.lighttransform[bone],
           chromerightvec,
           g_studio.chromeright[bone]
@@ -52503,11 +53271,11 @@
       }
 
       // calc s coord
-      var n = DotProduct(normal, g_studio.chromeright[bone])
+      var n = R_StudioDotProduct(normal, g_studio.chromeright[bone])
       pchrome[0] = (n + 1.0) * 32.0
 
       // calc t coord
-      n = DotProduct(normal, g_studio.chromeup[bone])
+      n = R_StudioDotProduct(normal, g_studio.chromeup[bone])
       pchrome[1] = (n + 1.0) * 32.0
     }
 
@@ -52587,8 +53355,15 @@
 
     ===============
     */
+    // JS: the locals lstrength, origin and mid, made once (the function does not
+    // call itself; lstrength is cleared below, origin and mid are written before
+    // they are read)
+    var R_StudioEntityLight_lstrength = Q_array(MAX_LOCALLIGHTS, 0)
+    var R_StudioEntityLight_origin = [0, 0, 0]
+    var R_StudioEntityLight_mid = [0, 0, 0]
+
     function R_StudioEntityLight(lightinfo) {
-      var lstrength = Q_array(MAX_LOCALLIGHTS, 0)
+      var lstrength = R_StudioEntityLight_lstrength
       var ent = RI.currententity
       var i
 
@@ -52602,8 +53377,8 @@
         lstrength[i] = 0
       }
 
-      var origin = [0, 0, 0]
-      var mid = [0, 0, 0]
+      var origin = R_StudioEntityLight_origin
+      var mid = R_StudioEntityLight_mid
       Matrix3x4_OriginFromMatrix(g_studio.rotationmatrix, origin)
       var dist2 = 1000000.0
       var k = 0
@@ -52688,7 +53463,8 @@
       VectorCopy(plight.plightvec, g_studio.lightvec)
 
       for (var i = 0; i < m_pStudioHeader.numbones; i++) {
-        Matrix3x4_VectorIRotate(
+        // JS: R_StudioVectorIRotate is Matrix3x4_VectorIRotate (garbage)
+        R_StudioVectorIRotate(
           g_studio.lighttransform[i],
           plight.plightvec,
           g_studio.blightvec[i]
@@ -52764,10 +53540,11 @@
     ====================
     */
     // JS: the locals finalLight and localLight, made once (the function does not
-    // call itself)
-    var R_LightLambert_finalLight = [0, 0, 0]
-    var R_LightLambert_localLight = [0, 0, 0]
-    var R_LightLambert_color = [0, 0, 0] // JS only: the color as a vector
+    // call itself), as Float64Arrays (see g_studio_norm). The vector functions
+    // are written out, or the ones of this file (see R_StudioVectorIRotate).
+    var R_LightLambert_finalLight = new Float64Array(3)
+    var R_LightLambert_localLight = new Float64Array(3)
+    var R_LightLambert_color = new Float64Array(3) // JS only: the color as a vector
 
     // JS: out is a byte array and outofs the index of the color in it (C passes
     // a pointer to the color). The normal and the color are the vectors n of
@@ -52790,17 +53567,19 @@
       var normal = R_StudioVec3(norms, n, g_studio_norm)
       var color = R_StudioVec3(colors, n, R_LightLambert_color)
 
-      VectorClear(finalLight)
+      finalLight[0] = 0
+      finalLight[1] = 0
+      finalLight[2] = 0
 
       for (i = 0; i < g_studio.numlocallights; i++) {
-        var r = DotProduct(normal, light[i])
+        var r = R_StudioDotProduct(normal, light[i])
         if (!tr.fFlipViewModel) {
           r = -r
         }
 
         if (r > 0.0) {
           if (light[i][3] === 0.0) {
-            var r2 = DotProduct(light[i], light[i])
+            var r2 = R_StudioDotProduct(light[i], light[i])
 
             if (r2 > 0.0) {
               light[i][3] = g_studio.locallightR2[i] / (r2 * Math.sqrt(r2))
@@ -52810,13 +53589,21 @@
           }
 
           var temp = r * light[i][3]
+          var lc = g_studio.locallightcolor[i]
 
-          VectorAddScalar(g_studio.locallightcolor[i], temp, localLight)
-          VectorAdd(finalLight, localLight, finalLight)
+          // JS: VectorAddScalar( g_studio.locallightcolor[i], temp, localLight )
+          // and VectorAdd( finalLight, localLight, finalLight )
+          localLight[0] = lc[0] + temp
+          localLight[1] = lc[1] + temp
+          localLight[2] = lc[2] + temp
+          finalLight[0] = finalLight[0] + localLight[0]
+          finalLight[1] = finalLight[1] + localLight[1]
+          finalLight[2] = finalLight[2] + localLight[2]
         }
       }
 
-      if (!VectorIsNull(finalLight)) {
+      // JS: !VectorIsNull( finalLight )
+      if (finalLight[0] !== 0.0 || finalLight[1] !== 0.0 || finalLight[2] !== 0.0) {
         for (i = 0; i < 3; i++) {
           // JS: C converts the floats to the uint arguments (truncates)
           var c = finalLight[i] + LinearGammaTable((color[i] * 1023.0) | 0)
@@ -52869,6 +53656,8 @@
 
     ====================
     */
+    // JS: the VectorSubtract, done for every vertex, is written out, with the
+    // same arithmetic (see R_StudioVectorIRotate)
     function R_LightStrength(bone, localpos, light) {
       var i
 
@@ -52886,8 +53675,13 @@
       }
 
       for (i = 0; i < g_studio.numlocallights; i++) {
-        VectorSubtract(localpos, g_studio.lightbonepos[bone][i], light[i])
-        light[i][3] = 0.0
+        var pos = g_studio.lightbonepos[bone][i]
+        var l = light[i]
+
+        l[0] = localpos[0] - pos[0]
+        l[1] = localpos[1] - pos[1]
+        l[2] = localpos[2] - pos[2]
+        l[3] = 0.0
       }
     }
 
@@ -59373,11 +60167,73 @@
       return k
     }
 
+    // JS only: the numbers the program key is made of (WebGL_KeyState), for the
+    // last key made and for the current state, and that key
+    var WEBGL_KEY_STATE = WEBGL_MAX_UNITS * 16 + 2
+    var WebGL_ProgramKey_last = Q_array(WEBGL_KEY_STATE, 0)
+    var WebGL_ProgramKey_state = Q_array(WEBGL_KEY_STATE, 0)
+    var WebGL_ProgramKey_count = 0
+    var WebGL_ProgramKey_key = ""
+
+    // JS only: puts into st the numbers that WebGL_ProgramKey makes the key of,
+    // in its order; returns their count. The same numbers give the same key
+    function WebGL_KeyState(units, st) {
+      var n = 0
+      var i
+      var env
+      for (i = 0; i < WEBGL_MAX_UNITS; i++) {
+        if (units[i]) {
+          env = wgl.units[i].env
+          st[n] = i
+          st[n + 1] = env.mode
+          n = n + 2
+          if (env.mode === GL_COMBINE_ARB) {
+            st[n] = env.combineRGB
+            st[n + 1] = env.combineAlpha
+            st[n + 2] = env.srcRGB[0]
+            st[n + 3] = env.srcRGB[1]
+            st[n + 4] = env.srcRGB[2]
+            st[n + 5] = env.opRGB[0]
+            st[n + 6] = env.opRGB[1]
+            st[n + 7] = env.opRGB[2]
+            st[n + 8] = env.srcAlpha[0]
+            st[n + 9] = env.srcAlpha[1]
+            st[n + 10] = env.srcAlpha[2]
+            st[n + 11] = env.opAlpha[0]
+            st[n + 12] = env.opAlpha[1]
+            st[n + 13] = env.opAlpha[2]
+            n = n + 14
+          }
+        }
+      }
+      st[n] = wgl.alphaTest ? wgl.alphaFunc : 0
+      st[n + 1] = wgl.fog ? wgl.fogMode : 0
+      return n + 2
+    }
+
     // the key of the program the current state needs (units: the active units,
     // an Array of booleans filled here)
+    // JS: the key is made again only when the numbers it is made of are not
+    // those of the last key (a new string for each batch was most of the
+    // garbage of this layer: the batches of a frame mostly need one program)
     function WebGL_ProgramKey(units) {
       var key = ""
       var i
+      var st = WebGL_ProgramKey_state
+      var last = WebGL_ProgramKey_last
+      var n = WebGL_KeyState(units, st)
+
+      if (n === WebGL_ProgramKey_count) {
+        for (i = 0; i < n; i++) {
+          if (st[i] !== last[i]) {
+            break
+          }
+        }
+        if (i === n) {
+          return WebGL_ProgramKey_key
+        }
+      }
+
       for (i = 0; i < WEBGL_MAX_UNITS; i++) {
         if (units[i]) {
           key = key + i + WebGL_UnitKey(wgl.units[i]) + "|"
@@ -59385,6 +60241,11 @@
       }
       key = key + "a" + (wgl.alphaTest ? wgl.alphaFunc : 0)
       key = key + "f" + (wgl.fog ? wgl.fogMode : 0)
+
+      WebGL_ProgramKey_last = st
+      WebGL_ProgramKey_state = last
+      WebGL_ProgramKey_count = n
+      WebGL_ProgramKey_key = key
       return key
     }
 
@@ -59802,6 +60663,7 @@
 
     function WebGL_InitTextures() {
       wgl.textures[0] = new WebGL_Texture_t(0)
+      WebGL_Touch_program = WebGL_TouchProgram()
     }
 
     function WebGL_IsPOT(v) {
@@ -60168,6 +61030,27 @@
     var WEBGL_UNPACK_KEEP = 1048576 // 512x512, the skins of the player models
     var WebGL_Unpack_buffer = null
 
+    // JS only: the frames drawn since the buffer above was last used. Once a
+    // map is loaded the game uploads (nearly) nothing, and the buffer kept the
+    // 1 MB of the last skin for the whole match (and 0.8 MB of the fonts at the
+    // menu). After WEBGL_UNPACK_IDLE frames without an upload it is let go
+    // (WebGL_UnpackIdle, at the end of each frame), and the next upload makes
+    // one of its own size again. The bytes of each upload stay the same: every
+    // upload writes the whole of its part of the buffer.
+    var WEBGL_UNPACK_IDLE = 120 // frames, 2 seconds at 60 frames a second
+    var WebGL_Unpack_idle = 0
+
+    // JS only: counts a frame drawn (GL2_ShimEndFrame), and lets the buffer of
+    // the uploads go once it was not used for WEBGL_UNPACK_IDLE frames
+    function WebGL_UnpackIdle() {
+      if (WebGL_Unpack_buffer !== null) {
+        WebGL_Unpack_idle = WebGL_Unpack_idle + 1
+        if (WebGL_Unpack_idle > WEBGL_UNPACK_IDLE) {
+          WebGL_Unpack_buffer = null
+        }
+      }
+    }
+
     // the RGBA pixels (r, r, r, 255) of the 256 values of r as 32 bit words, in
     // the byte order of the machine (the base format LUMINANCE)
     function WebGL_LuminanceWords() {
@@ -60310,6 +61193,7 @@
         if (!WebGL_Unpack_buffer || WebGL_Unpack_buffer.length < size) {
           WebGL_Unpack_buffer = new Uint8Array(size)
         }
+        WebGL_Unpack_idle = 0
         out = WebGL_Unpack_buffer.subarray(0, size)
       }
 
@@ -60445,6 +61329,7 @@
         if (!WebGL_Unpack_buffer || WebGL_Unpack_buffer.length < size) {
           WebGL_Unpack_buffer = new Uint8Array(size)
         }
+        WebGL_Unpack_idle = 0
         out = WebGL_Unpack_buffer.subarray(0, size)
       }
 
@@ -60578,6 +61463,7 @@
       // the filter WebGL can use may change with the levels
       tex.glMin = -1
       WebGL_ApplyParams(tex)
+      WebGL_TouchLater(tex)
     }
 
     function glTexImage1D(
@@ -60766,6 +61652,121 @@
 
     function glCopyTexSubImage1D(target, level, xoffset, x, y, width) {
       glCopyTexSubImage2D(target, level, xoffset, 0, x, y, width, 1)
+    }
+
+    // JS only: ANGLE over Metal (Chrome on a Mac) keeps each level that
+    // texImage2D gives a texture as a texture of its own, until a draw samples
+    // the texture: it then copies the levels into one texture that holds them
+    // all. On de_dust2 1194 of the 1243 textures with mipmaps are never drawn
+    // (the models and sprites that the map loads but does not show), about
+    // 10000 levels apart, and the GPU process then often took 72 MB more. So
+    // each texture with mipmaps is sampled once after its upload, at the end
+    // of a frame (WebGL_TouchTextures), by a draw that makes no pixel: a point
+    // outside the clip volume, whose fragment is discarded too. A few a frame:
+    // all of them in the first frame after a map load made Chrome keep two
+    // more buffers for the canvas. A texture of one level gains nothing.
+    var WEBGL_TOUCH_FRAME = 32 // textures sampled at the end of a frame, at most
+    var WebGL_Touch_names = [] // the textures given pixels, by name
+    var WebGL_Touch_next = 0 // the first of them not looked at yet
+    var WebGL_Touch_program = null // made by WebGL_InitTextures
+    var WebGL_Touch_linked = false // its link status was read
+
+    // tex was given pixels (see WebGL_TouchTextures)
+    function WebGL_TouchLater(tex) {
+      var names = WebGL_Touch_names
+      if (names.length === 0 || names[names.length - 1] !== tex.name) {
+        names.push(tex.name) // once for the levels of an upload
+      }
+    }
+
+    // the program of WebGL_TouchTextures: no attribute, a sampler of unit 0.
+    // Its status is read at its first use (WebGL_TouchTextures), long after
+    // the start: reading it at once would wait for the GPU process to build it
+    function WebGL_TouchProgram() {
+      var gl = webgl
+      var vs = gl.createShader(gl.VERTEX_SHADER)
+      var fs = gl.createShader(gl.FRAGMENT_SHADER)
+      var p = gl.createProgram()
+
+      gl.shaderSource(
+        vs,
+        "void main() {\n" +
+          "  gl_PointSize = 1.0;\n" +
+          "  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n" +
+          "}\n"
+      )
+      gl.shaderSource(
+        fs,
+        "precision mediump float;\n" +
+          "uniform sampler2D u_tex0;\n" +
+          "void main() {\n" +
+          "  vec4 t = texture2D(u_tex0, vec2(0.5, 0.5));\n" +
+          "  if (t.a < 2.0) {\n" +
+          "    discard;\n" +
+          "  }\n" +
+          "  gl_FragColor = t;\n" +
+          "}\n"
+      )
+      gl.compileShader(vs)
+      gl.compileShader(fs)
+      gl.attachShader(p, vs)
+      gl.attachShader(p, fs)
+      gl.linkProgram(p)
+      gl.deleteShader(vs)
+      gl.deleteShader(fs)
+      return p
+    }
+
+    // samples once (at most WEBGL_TOUCH_FRAME of) the textures with all their
+    // mipmaps that were given pixels (see WebGL_TouchLater); at the end of a
+    // frame, as WebGL then has no batch of the renderer to draw
+    function WebGL_TouchTextures() {
+      var gl = webgl
+      var names = WebGL_Touch_names
+      var i = WebGL_Touch_next
+      var count = 0
+      var tex
+
+      if (!WebGL_Touch_linked && WebGL_Touch_program && i < names.length) {
+        WebGL_Touch_linked = true
+        if (!gl.getProgramParameter(WebGL_Touch_program, gl.LINK_STATUS)) {
+          gl.deleteProgram(WebGL_Touch_program)
+          WebGL_Touch_program = null
+        }
+      }
+      if (!WebGL_Touch_program) {
+        names.length = 0
+        WebGL_Touch_next = 0
+        return
+      }
+
+      for (; i < names.length && count < WEBGL_TOUCH_FRAME; i++) {
+        tex = wgl.textures[names[i]]
+        if (
+          tex === undefined ||
+          tex.width.length < 2 ||
+          !WebGL_TextureUsable(tex) ||
+          !WebGL_MipComplete(tex)
+        ) {
+          continue
+        }
+        if (count === 0) {
+          WebGL_Change()
+          gl.useProgram(WebGL_Touch_program)
+          wgl.currentProgram = null // the next batch sets its own
+        }
+        WebGL_GLBind(0, tex)
+        WebGL_ApplyParams(tex)
+        gl.drawArrays(gl.POINTS, 0, 1)
+        count = count + 1
+      }
+
+      if (i < names.length) {
+        WebGL_Touch_next = i
+      } else {
+        names.length = 0
+        WebGL_Touch_next = 0
+      }
     }
 
     function glGetTexLevelParameteriv(target, level, pname, params) {
@@ -66736,10 +67737,18 @@
       var w
       var i
       // wide characters of the ranges the menu uploads (FontManager.js), as
-      // UTF-16 for the canvas
-      var wideChars = "WM@%\u00c6\u0152\u0416\u0429\u0428\u042e\u2014\u2122"
+      // UTF-16 for the canvas. JS: the characters above U+00FF are made with
+      // String.fromCharCode, not written as \u escapes: a minifier writes an
+      // escape as the character itself, and one character above U+00FF in the
+      // script makes the browser keep all its text at two bytes a character
+      // (3.7 MB more for the minified file).
+      var wideChars =
+        "WM@%\u00c6" +
+        String.fromCharCode(0x0152, 0x0416, 0x0429, 0x0428, 0x042e, 0x2014, 0x2122)
       // characters with descenders, of the same ranges
-      var lowChars = "gjpqy,;()[]{}|_\u00e7\u0434\u0440\u0443\u0444\u0446\u0449"
+      var lowChars =
+        "gjpqy,;()[]{}|_\u00e7" +
+        String.fromCharCode(0x0434, 0x0440, 0x0443, 0x0444, 0x0446, 0x0449)
 
       this.m_szName = Q_strncpy(name, 32)
       this.m_iTall = tall
@@ -102838,25 +103847,55 @@
     // m_pStudioModelCount and m_pModelsDrawn (int * in C) are the one element
     // arrays that IEngineStudio.GetModelCounters gives.
 
-    // JS: an array of MAXSTUDIOBONES vec3_t (float pos[MAXSTUDIOBONES][3]).
+    // JS: an array of MAXSTUDIOBONES vec3_t (float pos[MAXSTUDIOBONES][3]):
+    // views of 3 numbers into one Float64Array. The vectors, quaternions and
+    // matrices that the bone code of the client writes for every bone of
+    // every model drawn are typed arrays (memory): in Arrays, V8 made a new
+    // heap object for each number stored, about 17 MB of garbage a second in a
+    // match with 9 bots. They hold the same numbers.
     function StudioBonePosArray() {
-      return Q_array(MAXSTUDIOBONES, function () {
-        return [0, 0, 0]
-      })
+      return StudioBoneViews(MAXSTUDIOBONES, 3)
     }
 
-    // JS: an array of MAXSTUDIOBONES vec4_t (vec4_t q[MAXSTUDIOBONES]).
+    // JS: an array of MAXSTUDIOBONES vec4_t (vec4_t q[MAXSTUDIOBONES]): views
+    // of 4 numbers into one Float64Array (see StudioBonePosArray).
     function StudioBoneQuatArray() {
-      return Q_array(MAXSTUDIOBONES, function () {
-        return [0, 0, 0, 0]
-      })
+      return StudioBoneViews(MAXSTUDIOBONES, 4)
     }
 
-    // JS: an array of MAXSTUDIOBONES matrix3x4 (float m[MAXSTUDIOBONES][3][4]).
+    // JS only: an Array of n views of size numbers into one Float64Array.
+    function StudioBoneViews(n, size) {
+      var buf = new Float64Array(n * size)
+      var views = []
+      var i
+
+      for (i = 0; i < n; i++) {
+        views.push(buf.subarray(i * size, i * size + size))
+      }
+
+      return views
+    }
+
+    // JS only: the local float bonematrix[3][4] of the functions that set up
+    // the bones: a matrix3x4 whose rows are views into one Float64Array (see
+    // StudioBonePosArray), made once for each of them.
+    function StudioBoneLocalMatrix() {
+      return StudioBoneViews(3, 4)
+    }
+
+    // JS: an array of MAXSTUDIOBONES matrix3x4 (float m[MAXSTUDIOBONES][3][4]),
+    // whose rows are views into one Float64Array (see StudioBonePosArray), as
+    // the bone matrices of the renderer it copies (R_StudioMatrix3x4).
     function StudioBoneMatrixArray() {
-      return Q_array(MAXSTUDIOBONES, function () {
-        return matrix3x4()
-      })
+      var rows = StudioBoneViews(MAXSTUDIOBONES * 3, 4)
+      var m = []
+      var i
+
+      for (i = 0; i < MAXSTUDIOBONES; i++) {
+        m.push(rows.slice(3 * i, 3 * i + 3))
+      }
+
+      return m
     }
 
     function CStudioModelRenderer() {
@@ -112749,7 +113788,8 @@
       return panim
     }
 
-    // JS: the static arrays of CGameStudioModelRenderer::StudioSetupBones.
+    // JS: the static arrays of CGameStudioModelRenderer::StudioSetupBones, and
+    // its local bonematrix (see StudioBoneLocalMatrix).
     var CGameStudioModelRenderer_StudioSetupBones_pos = StudioBonePosArray()
     var CGameStudioModelRenderer_StudioSetupBones_q = StudioBoneQuatArray()
     var CGameStudioModelRenderer_StudioSetupBones_pos2 = StudioBonePosArray()
@@ -112760,6 +113800,8 @@
     var CGameStudioModelRenderer_StudioSetupBones_q4 = StudioBoneQuatArray()
     var CGameStudioModelRenderer_StudioSetupBones_pos1b = StudioBonePosArray()
     var CGameStudioModelRenderer_StudioSetupBones_q1b = StudioBoneQuatArray()
+    var CGameStudioModelRenderer_StudioSetupBones_bonematrix =
+      StudioBoneLocalMatrix()
 
     // JS: the 9 blend case of StudioSetupBones (written twice in C, for the
     // current and the previous sequence): computes the four blends into
@@ -112848,7 +113890,7 @@
       var panim
       var pos = CGameStudioModelRenderer_StudioSetupBones_pos
       var q = CGameStudioModelRenderer_StudioSetupBones_q
-      var bonematrix = matrix3x4()
+      var bonematrix = CGameStudioModelRenderer_StudioSetupBones_bonematrix
       var pos2 = CGameStudioModelRenderer_StudioSetupBones_pos2
       var q2 = CGameStudioModelRenderer_StudioSetupBones_q2
       var pos3 = CGameStudioModelRenderer_StudioSetupBones_pos3
@@ -112998,8 +114040,9 @@
           }
 
           if (copy) {
-            VectorCopy(pos2[i], pos[i])
-            Vector4Copy(q2[i], q[i])
+            // JS: the copies of studio_util.js (typed arrays)
+            StudioVectorCopy(pos2[i], pos[i])
+            StudioVector4Copy(q2[i], q[i])
           }
         }
       }
@@ -113988,11 +115031,12 @@
       }
     }
 
-    // JS: the locals q1, q2, angle1, angle2 (the function does not call itself).
-    var StudioCalcBoneQuaterion_q1 = [0, 0, 0, 0]
-    var StudioCalcBoneQuaterion_q2 = [0, 0, 0, 0]
-    var StudioCalcBoneQuaterion_angle1 = [0, 0, 0]
-    var StudioCalcBoneQuaterion_angle2 = [0, 0, 0]
+    // JS: the locals q1, q2, angle1, angle2 (the function does not call itself),
+    // Float64Arrays (see StudioBonePosArray).
+    var StudioCalcBoneQuaterion_q1 = new Float64Array(4)
+    var StudioCalcBoneQuaterion_q2 = new Float64Array(4)
+    var StudioCalcBoneQuaterion_angle1 = new Float64Array(3)
+    var StudioCalcBoneQuaterion_angle2 = new Float64Array(3)
 
     // JS: (view, ofs) is the mstudioanim_t * of the bone.
     CStudioModelRenderer.prototype.StudioCalcBoneQuaterion = function (
@@ -114070,12 +115114,13 @@
         }
       }
 
-      if (!VectorCompare(angle1, angle2)) {
-        AngleQuaternion(angle1, q1, true)
-        AngleQuaternion(angle2, q2, true)
-        QuaternionSlerp(q1, q2, s, q)
+      // JS: the copies of studio_util.js (typed arrays)
+      if (!StudioVectorCompare(angle1, angle2)) {
+        StudioAngleQuaternion(angle1, q1)
+        StudioAngleQuaternion(angle2, q2)
+        StudioQuaternionSlerp(q1, q2, s, q)
       } else {
-        AngleQuaternion(angle1, q, true)
+        StudioAngleQuaternion(angle1, q)
       }
     }
 
@@ -114149,8 +115194,9 @@
       }
     }
 
-    // JS: the local q3 (the function does not call itself).
-    var StudioSlerpBones_q3 = [0, 0, 0, 0]
+    // JS: the local q3 (the function does not call itself), a Float64Array (see
+    // StudioBonePosArray).
+    var StudioSlerpBones_q3 = new Float64Array(4)
 
     CStudioModelRenderer.prototype.StudioSlerpBones = function (
       q1,
@@ -114178,7 +115224,8 @@
         var p1i = pos1[i]
         var p2i = pos2[i]
 
-        QuaternionSlerp(q1i, q2[i], s, q3)
+        // JS: the copy of studio_util.js (typed arrays)
+        StudioQuaternionSlerp(q1i, q2[i], s, q3)
 
         q1i[0] = q3[0]
         q1i[1] = q3[1]
@@ -114325,8 +115372,9 @@
     }
 
     // JS: the local adj[MAXSTUDIOCONTROLLERS] (C leaves it uninitialized; only
-    // the entries StudioCalcBoneAdj sets are read).
-    var StudioCalcRotations_adj = Q_array(MAXSTUDIOCONTROLLERS, 0)
+    // the entries StudioCalcBoneAdj sets are read), a Float64Array (see
+    // StudioBonePosArray).
+    var StudioCalcRotations_adj = new Float64Array(MAXSTUDIOCONTROLLERS)
 
     // JS: (view, ofs) is the mstudioanim_t * of the first bone; panim++ is
     // ofs + 12 per bone.
@@ -114516,7 +115564,8 @@
       return Q_fround(f)
     }
 
-    // JS: the static arrays of CStudioModelRenderer::StudioSetupBones.
+    // JS: the static arrays of CStudioModelRenderer::StudioSetupBones, and its
+    // local bonematrix (see StudioBoneLocalMatrix).
     var CStudioModelRenderer_StudioSetupBones_pos = StudioBonePosArray()
     var CStudioModelRenderer_StudioSetupBones_q = StudioBoneQuatArray()
     var CStudioModelRenderer_StudioSetupBones_pos2 = StudioBonePosArray()
@@ -114527,6 +115576,7 @@
     var CStudioModelRenderer_StudioSetupBones_q4 = StudioBoneQuatArray()
     var CStudioModelRenderer_StudioSetupBones_pos1b = StudioBonePosArray()
     var CStudioModelRenderer_StudioSetupBones_q1b = StudioBoneQuatArray()
+    var CStudioModelRenderer_StudioSetupBones_bonematrix = StudioBoneLocalMatrix()
 
     CStudioModelRenderer.prototype.StudioSetupBones = function () {
       var i
@@ -114536,7 +115586,7 @@
       var panim
       var pos = CStudioModelRenderer_StudioSetupBones_pos
       var q = CStudioModelRenderer_StudioSetupBones_q
-      var bonematrix = matrix3x4()
+      var bonematrix = CStudioModelRenderer_StudioSetupBones_bonematrix
       var pos2 = CStudioModelRenderer_StudioSetupBones_pos2
       var q2 = CStudioModelRenderer_StudioSetupBones_q2
       var pos3 = CStudioModelRenderer_StudioSetupBones_pos3
@@ -114687,8 +115737,9 @@
             break
           }
 
-          VectorCopy(pos2[i], pos[i])
-          Vector4Copy(q2[i], q[i])
+          // JS: the copies of studio_util.js (typed arrays)
+          StudioVectorCopy(pos2[i], pos[i])
+          StudioVector4Copy(q2[i], q[i])
         }
       }
 
@@ -114762,9 +115813,11 @@
       }
     }
 
-    // JS: the static arrays of StudioMergeBones.
+    // JS: the static arrays of StudioMergeBones, and its local bonematrix (see
+    // StudioBoneLocalMatrix).
     var CStudioModelRenderer_StudioMergeBones_pos = StudioBonePosArray()
     var CStudioModelRenderer_StudioMergeBones_q = StudioBoneQuatArray()
+    var CStudioModelRenderer_StudioMergeBones_bonematrix = StudioBoneLocalMatrix()
 
     CStudioModelRenderer.prototype.StudioMergeBones = function (pSubModel) {
       var i
@@ -114774,7 +115827,7 @@
       var pseqdesc
       var panim
       var pos = CStudioModelRenderer_StudioMergeBones_pos
-      var bonematrix = matrix3x4()
+      var bonematrix = CStudioModelRenderer_StudioMergeBones_bonematrix
       var q = CStudioModelRenderer_StudioMergeBones_q
 
       if (!this.m_pStudioHeader || !this.m_pCurrentEntity) {
@@ -114853,14 +115906,22 @@
       }
     }
 
+    // JS: the one element arrays of StudioGetEngineState, made once (memory: it
+    // runs for every model drawn; the engine writes each of them at each call).
+    var StudioGetEngineState_framecount = [0]
+    var StudioGetEngineState_curtime = [0]
+    var StudioGetEngineState_oldtime = [0]
+    var StudioGetEngineState_xscale = [0]
+    var StudioGetEngineState_yscale = [0]
+
     // JS: GetTimes, GetViewInfo and GetAliasScale of the start of the draw
     // functions (scalar out parameters are one element arrays).
     CStudioModelRenderer.prototype.StudioGetEngineState = function () {
-      var framecount = [0]
-      var curtime = [0]
-      var oldtime = [0]
-      var xscale = [0]
-      var yscale = [0]
+      var framecount = StudioGetEngineState_framecount
+      var curtime = StudioGetEngineState_curtime
+      var oldtime = StudioGetEngineState_oldtime
+      var xscale = StudioGetEngineState_xscale
+      var yscale = StudioGetEngineState_yscale
 
       IEngineStudio.GetTimes(framecount, curtime, oldtime)
       this.m_nFrameCount = framecount[0]
@@ -115513,15 +116574,27 @@
       this.m_iShadowSprite = idx
     }
 
+    // JS: the locals endPoint, p1 to p4 and pmtrace of StudioDrawShadow, made
+    // once (memory: it runs for every player drawn). It does not call itself,
+    // EV_PlayerTrace fills the whole pmtrace, and StudioRenderShadow reads p1
+    // to p4 at once.
+    var StudioDrawShadow_endPoint = [0, 0, 0]
+    var StudioDrawShadow_p1 = [0, 0, 0]
+    var StudioDrawShadow_p2 = [0, 0, 0]
+    var StudioDrawShadow_p3 = [0, 0, 0]
+    var StudioDrawShadow_p4 = [0, 0, 0]
+    var StudioDrawShadow_pmtrace = new pmtrace_t()
+
     CStudioModelRenderer.prototype.StudioDrawShadow = function (origin, scale) {
-      var endPoint = VecClone(origin)
-      var p1 = [0, 0, 0]
-      var p2 = [0, 0, 0]
-      var p3 = [0, 0, 0]
-      var p4 = [0, 0, 0]
-      var pmtrace = new pmtrace_t()
+      var endPoint = StudioDrawShadow_endPoint
+      var p1 = StudioDrawShadow_p1
+      var p2 = StudioDrawShadow_p2
+      var p3 = StudioDrawShadow_p3
+      var p4 = StudioDrawShadow_p4
+      var pmtrace = StudioDrawShadow_pmtrace
       var normal
 
+      VectorCopy(origin, endPoint)
       endPoint[2] = endPoint[2] - 150.0
 
       gEngfuncs.pEventAPI.EV_SetUpPlayerPrediction(false, true)
@@ -139492,6 +140565,8 @@
     // argument q when it is backwards, which no caller looks at). AngleMatrix,
     // VectorCompare, CrossProduct and VectorTransform are those of
     // pm_shared/pm_math and the shared library. VECTORIZE_SINCOS is not defined.
+    // The bone code of StudioModelRenderer.js calls the copies at the end of
+    // this file (JS only) on its typed arrays.
 
     // eslint-disable-next-line no-unused-vars
     function FDotProduct(a, b) {
@@ -139624,6 +140699,118 @@
         1.0 -
         2.0 * quaternion[0] * quaternion[0] -
         2.0 * quaternion[1] * quaternion[1]
+    }
+
+    // JS only: copies of the shared helpers that the bone code of the client
+    // calls for every bone, with the same arithmetic, for its Float64Arrays
+    // (see StudioBonePosArray). The shared ones get every kind of array from
+    // the whole port, so V8 gives them generic element accesses, which make a
+    // heap object of each number read from a typed array or written into one
+    // (memory); these see only the typed arrays of the bone code.
+
+    // JS only: the shared VectorCompare(v1, v2).
+    function StudioVectorCompare(v1, v2) {
+      return v1[0] === v2[0] && v1[1] === v2[1] && v1[2] === v2[2]
+    }
+
+    // JS only: the shared VectorCopy(a, b).
+    function StudioVectorCopy(a, b) {
+      b[0] = a[0]
+      b[1] = a[1]
+      b[2] = a[2]
+    }
+
+    // JS only: the shared Vector4Copy(a, b).
+    function StudioVector4Copy(a, b) {
+      b[0] = a[0]
+      b[1] = a[1]
+      b[2] = a[2]
+      b[3] = a[3]
+    }
+
+    // JS only: the shared AngleQuaternion(angles, q, true), the "studio" form.
+    function StudioAngleQuaternion(angles, q) {
+      var sr
+      var sp
+      var sy
+      var cr
+      var cp
+      var cy
+
+      sy = Math.sin(angles[ROLL] * 0.5)
+      cy = Math.cos(angles[ROLL] * 0.5)
+      sp = Math.sin(angles[YAW] * 0.5)
+      cp = Math.cos(angles[YAW] * 0.5)
+      sr = Math.sin(angles[PITCH] * 0.5)
+      cr = Math.cos(angles[PITCH] * 0.5)
+
+      q[0] = sr * cp * cy - cr * sp * sy // X
+      q[1] = cr * sp * cy + sr * cp * sy // Y
+      q[2] = cr * cp * sy - sr * sp * cy // Z
+      q[3] = cr * cp * cy + sr * sp * sy // W
+    }
+
+    // JS only: the local q2 of StudioQuaternionSlerp (it does not call itself).
+    var StudioQuaternionSlerp_q2 = new Float64Array(4)
+
+    // JS only: the shared QuaternionSlerp(p, q, t, qt): QuaternionAlign(p, q,
+    // q2), then QuaternionSlerpNoAlign(p, q2, t, qt).
+    function StudioQuaternionSlerp(p, q, t, qt) {
+      var q2 = StudioQuaternionSlerp_q2
+      var a = 0.0
+      var b = 0.0
+      var i
+      var cosom
+      var sclp
+      var sclq
+      var omega
+      var sinom
+
+      // decide if one of the quaternions is backwards
+      for (i = 0; i < 4; i++) {
+        a = a + (p[i] - q[i]) * (p[i] - q[i])
+        b = b + (p[i] + q[i]) * (p[i] + q[i])
+      }
+
+      if (a > b) {
+        for (i = 0; i < 4; i++) {
+          q2[i] = -q[i]
+        }
+      } else {
+        for (i = 0; i < 4; i++) {
+          q2[i] = q[i]
+        }
+      }
+
+      // 0.0 returns p, 1.0 return q.
+      cosom = p[0] * q2[0] + p[1] * q2[1] + p[2] * q2[2] + p[3] * q2[3]
+
+      if (1.0 + cosom > 0.000001) {
+        if (1.0 - cosom > 0.000001) {
+          omega = Math.acos(cosom)
+          sinom = Math.sin(omega)
+          sclp = Math.sin((1.0 - t) * omega) / sinom
+          sclq = Math.sin(t * omega) / sinom
+        } else {
+          sclp = 1.0 - t
+          sclq = t
+        }
+
+        for (i = 0; i < 4; i++) {
+          qt[i] = sclp * p[i] + sclq * q2[i]
+        }
+      } else {
+        qt[0] = -q2[1]
+        qt[1] = q2[0]
+        qt[2] = -q2[3]
+        qt[3] = q2[2]
+        sclp = Math.sin((1.0 - t) * (0.5 * M_PI_F))
+        sclq = Math.sin(t * (0.5 * M_PI_F))
+
+        for (i = 0; i < 3; i++) {
+          qt[i] = sclp * p[i] + sclq * qt[i]
+        }
+      }
     }
 
     //### client/cl_dll/text_message.js ###########################################
@@ -152944,6 +154131,25 @@
       return VecLengthSqr(v) > length * length
     }
 
+    // JS only: (a - b).Length() and (a - b).LengthSquared() with no new
+    // Vector: the same operations as VecLength(VecSub(a, b)) and
+    // VecLengthSqr(VecSub(a, b)), for code that runs many times a frame.
+    function VecSubLength(a, b) {
+      var x = a[0] - b[0]
+      var y = a[1] - b[1]
+      var z = a[2] - b[2]
+
+      return Math.sqrt(x * x + y * y + z * z)
+    }
+
+    function VecSubLengthSqr(a, b) {
+      var x = a[0] - b[0]
+      var y = a[1] - b[1]
+      var z = a[2] - b[2]
+
+      return x * x + y * y + z * z
+    }
+
     // JS: the template arguments (X, Y, Z, LenType: the precision of the parts)
     // are dropped: JS numbers are doubles.
     function LengthSubtract(vecStart, vecDest) {
@@ -159726,9 +160932,19 @@
       }
     }
 
+    // JS: the local vectors of the movement code that runs for every player at
+    // every frame (PM_CatagorizeTextureType, PM_UpdateStepSound, PM_FlyMove,
+    // PM_WalkMove, PM_Friction, PM_AirMove_internal, PM_CheckWater,
+    // PM_CategorizePosition, PM_CheckStuck, PM_CalcRoll, PM_CheckParameters)
+    // are made once, at the top level, as <function>_<name>: none of these
+    // functions calls itself, each writes its vectors before it reads them, and
+    // none keeps them.
+    var PM_CatagorizeTextureType_start = [0, 0, 0]
+    var PM_CatagorizeTextureType_end = [0, 0, 0]
+
     function PM_CatagorizeTextureType() {
-      var start = [0, 0, 0]
-      var end = [0, 0, 0]
+      var start = PM_CatagorizeTextureType_start
+      var end = PM_CatagorizeTextureType_end
       var pTextureName
 
       VectorCopy(pmove.origin, start)
@@ -159769,11 +160985,15 @@
       pmove.chtexturetype = PM_FindTextureType(pmove.sztexturename)
     }
 
+    var PM_UpdateStepSound_knee = [0, 0, 0]
+    var PM_UpdateStepSound_feet = [0, 0, 0]
+    var PM_UpdateStepSound_center = [0, 0, 0]
+
     function PM_UpdateStepSound() {
       var fvol
-      var knee = [0, 0, 0]
-      var feet = [0, 0, 0]
-      var center = [0, 0, 0]
+      var knee = PM_UpdateStepSound_knee
+      var feet = PM_UpdateStepSound_feet
+      var center = PM_UpdateStepSound_center
       var height
       var speed
       var fLadder
@@ -160205,26 +161425,33 @@
       return blocked
     }
 
+    var PM_FlyMove_dir = [0, 0, 0]
+    var PM_FlyMove_planes = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ] // MAX_CLIP_PLANES
+    var PM_FlyMove_primal_velocity = [0, 0, 0]
+    var PM_FlyMove_original_velocity = [0, 0, 0]
+    var PM_FlyMove_new_velocity = [0, 0, 0]
+    var PM_FlyMove_end = [0, 0, 0]
+
     function PM_FlyMove() {
       var bumpcount
       var numbumps
-      var dir = [0, 0, 0]
+      var dir = PM_FlyMove_dir
       var d
       var numplanes
-      var planes = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ] // MAX_CLIP_PLANES
-      var primal_velocity = [0, 0, 0]
-      var original_velocity = [0, 0, 0]
-      var new_velocity = [0, 0, 0]
+      var planes = PM_FlyMove_planes
+      var primal_velocity = PM_FlyMove_primal_velocity
+      var original_velocity = PM_FlyMove_original_velocity
+      var new_velocity = PM_FlyMove_new_velocity
       var i
       var j
       var trace
-      var end = [0, 0, 0]
+      var end = PM_FlyMove_end
       var time_left
       var allFraction
       var blocked
@@ -160431,26 +161658,34 @@
     }
 
     // Only used by players. Moves along the ground when player is a MOVETYPE_WALK.
+    var PM_WalkMove_wishvel = [0, 0, 0]
+    var PM_WalkMove_wishdir = [0, 0, 0]
+    var PM_WalkMove_dest = [0, 0, 0]
+    var PM_WalkMove_original = [0, 0, 0]
+    var PM_WalkMove_originalvel = [0, 0, 0]
+    var PM_WalkMove_down = [0, 0, 0]
+    var PM_WalkMove_downvel = [0, 0, 0]
+
     function PM_WalkMove() {
       // eslint-disable-next-line no-unused-vars
       var clip
       var oldonground
       var i
 
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_WalkMove_wishvel
       var spd
       var fmove
       var smove
       var maxspeed
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_WalkMove_wishdir
       var wishspeed
 
       //vec3_t start;	// TODO: unused
-      var dest = [0, 0, 0]
-      var original = [0, 0, 0]
-      var originalvel = [0, 0, 0]
-      var down = [0, 0, 0]
-      var downvel = [0, 0, 0]
+      var dest = PM_WalkMove_dest
+      var original = PM_WalkMove_original
+      var originalvel = PM_WalkMove_originalvel
+      var down = PM_WalkMove_down
+      var downvel = PM_WalkMove_downvel
       var downdist
       var updist
 
@@ -160645,6 +161880,10 @@
     }
 
     // Handles both ground friction and water friction
+    var PM_Friction_newvel = [0, 0, 0]
+    var PM_Friction_start = [0, 0, 0]
+    var PM_Friction_stop = [0, 0, 0]
+
     function PM_Friction() {
       var vel
       var speed
@@ -160652,7 +161891,7 @@
       var control
       var friction
       var drop
-      var newvel = [0, 0, 0]
+      var newvel = PM_Friction_newvel
       var start
       var stop
       var trace
@@ -160678,8 +161917,8 @@
       // apply ground friction
       // On an entity that is the ground
       if (pmove.onground !== -1) {
-        start = [0, 0, 0]
-        stop = [0, 0, 0]
+        start = PM_Friction_start
+        stop = PM_Friction_stop
 
         start[0] = stop[0] = pmove.origin[0] + (vel[0] / speed) * 16
         start[1] = stop[1] = pmove.origin[1] + (vel[1] / speed) * 16
@@ -160882,12 +162121,15 @@
       PM_AirMove_internal()
     }
 
+    var PM_AirMove_internal_wishvel = [0, 0, 0]
+    var PM_AirMove_internal_wishdir = [0, 0, 0]
+
     function PM_AirMove_internal() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_AirMove_internal_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_AirMove_internal_wishdir
       var wishspeed
 
       // Copy movement amounts
@@ -160942,12 +162184,16 @@
       [0, 0, -1],
     ]
 
+    var PM_CheckWater_point = [0, 0, 0]
+    var PM_CheckWater_truecont = [0]
+
     // Sets pmove->waterlevel and pmove->watertype values.
     function PM_CheckWater() {
-      var point = [0, 0, 0]
+      var point = PM_CheckWater_point
       var cont
-      // JS: int truecont, an out parameter: a one element array
-      var truecont = [0]
+      // JS: int truecont, an out parameter: a one element array (that
+      // PM_PointContents always writes)
+      var truecont = PM_CheckWater_truecont
       var height
       var heightover2
 
@@ -161023,8 +162269,10 @@
       return pmove.waterlevel > 1 ? TRUE : FALSE
     }
 
+    var PM_CategorizePosition_point = [0, 0, 0]
+
     function PM_CategorizePosition() {
-      var point = [0, 0, 0]
+      var point = PM_CategorizePosition_point
       var tr
 
       // if the player hull point one unit down is solid, the player
@@ -161110,18 +162358,24 @@
       return [0, 0]
     })
 
+    var PM_CheckStuck_base = [0, 0, 0]
+    var PM_CheckStuck_offset = [0, 0, 0]
+    var PM_CheckStuck_test = [0, 0, 0]
+    var PM_CheckStuck_traceresult = new pmtrace_t()
+
     // If pmove->origin is in a solid position,
     // try nudging slightly on all axis to
     // allow for the cut precision of the net coordinates
     function PM_CheckStuck() {
-      var base = [0, 0, 0]
-      var offset = [0, 0, 0]
-      var test = [0, 0, 0]
+      var base = PM_CheckStuck_base
+      var offset = PM_CheckStuck_offset
+      var test = PM_CheckStuck_test
       var hitent
       var idx
       var fTime
       var i
-      var traceresult = new pmtrace_t()
+      // JS: PM_TestPlayerPosition copies a whole trace into it
+      var traceresult = PM_CheckStuck_traceresult
       var nReps
       var x
       var y
@@ -162295,13 +163549,17 @@
       }
     }
 
+    var PM_CalcRoll_forward = [0, 0, 0]
+    var PM_CalcRoll_right = [0, 0, 0]
+    var PM_CalcRoll_up = [0, 0, 0]
+
     function PM_CalcRoll(angles, velocity, rollangle, rollspeed) {
       var sign
       var side
       var value
-      var forward = [0, 0, 0]
-      var right = [0, 0, 0]
-      var up = [0, 0, 0]
+      var forward = PM_CalcRoll_forward
+      var right = PM_CalcRoll_right
+      var up = PM_CalcRoll_up
 
       AngleVectors(angles, forward, right, up)
 
@@ -162328,10 +163586,12 @@
       VectorScale(punchangle, len, punchangle)
     }
 
+    var PM_CheckParameters_v_angle = [0, 0, 0]
+
     function PM_CheckParameters() {
       var spd
       var maxspeed
-      var v_angle = [0, 0, 0]
+      var v_angle = PM_CheckParameters_v_angle
       var fRatio
 
       spd = Math.sqrt(
@@ -164130,9 +165390,12 @@
     }
 
     // JS: both overloads: (vecStart, vecEnd, igmon, pentIgnore, ptr) and, with
-    // six arguments, (vecStart, vecEnd, igmon, ignoreGlass, pentIgnore, ptr)
+    // six arguments, (vecStart, vecEnd, igmon, ignoreGlass, pentIgnore, ptr).
+    // The first has no sixth argument: a6 is undefined (every call of the
+    // second gives its TraceResult). arguments is not read: V8 would make an
+    // object of it at each call, and the bots trace many lines a frame.
     function UTIL_TraceLine(vecStart, vecEnd, igmon, a4, a5, a6) {
-      if (arguments.length < 6) {
+      if (a6 === undefined) {
         TRACE_LINE(vecStart, vecEnd, igmon === ignore_monsters ? 1 : 0, a4, a5)
         return
       }
@@ -168065,8 +169328,10 @@
           pev.absmax[i] = pev.origin[i] + max
         }
       } else {
-        VectorCopy(VecAdd(pev.origin, pev.mins), pev.absmin)
-        VectorCopy(VecAdd(pev.origin, pev.maxs), pev.absmax)
+        // JS: the sums are written in place, not made as new vectors (this runs
+        // for every entity that moves, every frame)
+        VectorAdd(pev.origin, pev.mins, pev.absmin)
+        VectorAdd(pev.origin, pev.maxs, pev.absmax)
       }
 
       pev.absmin[0] = pev.absmin[0] - 1
@@ -172915,7 +174180,9 @@
     // FInViewCone(const Vector *pOrigin) are one method: an array is the origin
     // (the vector the C++ pointer points to), anything else the entity.
     CBaseMonster.prototype.FInViewCone = function (pEntity) {
-      var vec2LOS
+      var vec2LOSx
+      var vec2LOSy
+      var flLen
       var flDot
       var origin
 
@@ -172929,10 +174196,22 @@
 
       UTIL_MakeVectors(this.pev.angles)
 
-      vec2LOS = VecMake2D(VecSub(origin, this.pev.origin))
-      vec2LOS = Vec2DNormalize(vec2LOS)
+      // JS: the Vector2D vec2LOS is two numbers, with the operations of
+      // VecMake2D, Vec2DNormalize and DotProduct2D: no new arrays (the bots
+      // call this many times a frame).
+      vec2LOSx = origin[0] - this.pev.origin[0]
+      vec2LOSy = origin[1] - this.pev.origin[1]
+      flLen = Math.sqrt(vec2LOSx * vec2LOSx + vec2LOSy * vec2LOSy)
+      if (!flLen) {
+        vec2LOSx = 0
+        vec2LOSy = 0
+      } else {
+        flLen = 1 / flLen
+        vec2LOSx = vec2LOSx * flLen
+        vec2LOSy = vec2LOSy * flLen
+      }
 
-      flDot = DotProduct2D(vec2LOS, VecMake2D(gpGlobals.v_forward))
+      flDot = vec2LOSx * gpGlobals.v_forward[0] + vec2LOSy * gpGlobals.v_forward[1]
 
       if (flDot > this.m_flFieldOfView) {
         return TRUE
@@ -189616,12 +190895,12 @@
       var refAnim =
         type === ANIM_CROUCH && this.pev.flags & FL_DUCKING ? "crouch_" : "ref_"
 
-      var szAnimConstruct = Q_snprintf(
-        128,
-        "%s%s_%s",
-        refAnim,
-        szAnim,
-        this.m_szAnimExtention
+      // JS: Q_snprintf(128, "%s%s_%s", ...) is the three strings joined and cut
+      // at 127 characters, as Q_strncpy cuts them: vsprintf makes arrays, and
+      // this runs for every player, every frame.
+      var szAnimConstruct = Q_strncpy(
+        refAnim + szAnim + "_" + this.m_szAnimExtention,
+        128
       )
       return this.LookupSequence(szAnimConstruct)
     }
@@ -195763,6 +197042,10 @@
       }
     }
 
+    // JS: est_velocity of StudioEstimateGait, made once (it runs for every
+    // player, every frame, does not call itself and keeps no reference)
+    var CBasePlayer_StudioEstimateGait_est_velocity = [0, 0, 0]
+
     CBasePlayer.prototype.StudioEstimateGait = function () {
       var dt
       var est_velocity
@@ -195780,7 +197063,9 @@
         return
       }
 
-      est_velocity = VecSub(this.pev.origin, this.m_prevgaitorigin)
+      // JS: est_velocity is made once (see above)
+      est_velocity = CBasePlayer_StudioEstimateGait_est_velocity
+      VectorSubtract(this.pev.origin, this.m_prevgaitorigin, est_velocity)
       VectorCopy(this.pev.origin, this.m_prevgaitorigin)
 
       this.m_flGaitMovement = VecLength(est_velocity)
@@ -210498,9 +211783,23 @@
 
     IMPLEMENT_SAVERESTORE(CBasePlayerWeapon, CBasePlayerItem)
 
+    // JS: the vectors Vector(-24, -24, 0) and Vector(24, 24, 16) of
+    // SetObjectCollisionBox, made once; the sums are written in place (this runs
+    // for every weapon, every frame).
+    var CBasePlayerItem_SetObjectCollisionBox_mins = [-24, -24, 0]
+    var CBasePlayerItem_SetObjectCollisionBox_maxs = [24, 24, 16]
+
     CBasePlayerItem.prototype.SetObjectCollisionBox = function () {
-      VectorCopy(VecAdd(this.pev.origin, Vector(-24, -24, 0)), this.pev.absmin)
-      VectorCopy(VecAdd(this.pev.origin, Vector(24, 24, 16)), this.pev.absmax)
+      VectorAdd(
+        this.pev.origin,
+        CBasePlayerItem_SetObjectCollisionBox_mins,
+        this.pev.absmin
+      )
+      VectorAdd(
+        this.pev.origin,
+        CBasePlayerItem_SetObjectCollisionBox_maxs,
+        this.pev.absmax
+      )
     }
 
     // Sets up movetype, size, solidtype for a new weapon.
@@ -236353,16 +237652,23 @@
       return false
     }
 
+    // JS: the trace result and the first useFrom of IsWalkableTraceLineClear,
+    // made once (it runs many times a frame, does not call itself and keeps
+    // none of them; the trace fills the result).
+    var IsWalkableTraceLineClear_result = new TraceResult()
+    var IsWalkableTraceLineClear_useFrom = [0, 0, 0]
+
     // Check LOS, ignoring any entities that we can walk through
     function IsWalkableTraceLineClear(from, to, flags) {
       if (flags === undefined) {
         flags = 0
       }
 
-      var result = new TraceResult()
+      var result = IsWalkableTraceLineClear_result
       var pEntIgnore = null
       var pEntPrev = null
-      var useFrom = VecClone(from)
+      var useFrom = IsWalkableTraceLineClear_useFrom
+      VectorCopy(from, useFrom)
 
       var maxTries = 50
       for (var t = 0; t < maxTries; t++) {
@@ -238177,6 +239483,8 @@
     }
 
     // typedef std::list<SpotEncounter> SpotEncounterList;
+    // JS: an encounter of a nav file that is not made yet is a number in its
+    // list, the offset of its record (see NavArea_webEncounters, nav_file.js)
     // typedef std::list<CNavArea *> NavAreaList;
 
     // approach areas
@@ -239195,12 +240503,18 @@
 
         // free all the HidingSpots in area
         for (var k = 0; k < area.m_spotEncounterList.length; k++) {
-          area.m_spotEncounterList[k].spotList.length = 0
+          // JS: an encounter not made yet (a number) has no list
+          if (typeof area.m_spotEncounterList[k] !== "number") {
+            area.m_spotEncounterList[k].spotList.length = 0
+          }
         }
 
         NavArea_OnDestroyNavDataNotify(NAV_NOTIFY_DESTROY_SPOT_ENCOUNTER, area)
         area.m_spotEncounterList.length = 0
       }
+
+      // JS: no list has a record of NavArea_webEncounters now
+      NavArea_webEncounters = null
 
       HidingSpot.m_nextID = 0
     }
@@ -242128,13 +243442,24 @@
 
     // Given the areas we are moving between, return the spots we will encounter
     // JS: returns the SpotEncounter object of the list (a pointer into it), with
-    // its path, which a loaded encounter gets here (see CNavArea::PostLoad)
+    // its path, which a loaded encounter gets here (see CNavArea::PostLoad). An
+    // encounter of the nav file is made here, when it is the one asked for (see
+    // NavArea_webEncounters)
     CNavArea.prototype.GetSpotEncounter = function (from, to) {
       if (from && to) {
         var e
 
         for (var iter = 0; iter < this.m_spotEncounterList.length; iter++) {
           e = this.m_spotEncounterList[iter]
+
+          if (typeof e === "number") {
+            if (!NavArea_WebEncounterIs(e, from, to)) {
+              continue
+            }
+
+            e = NavArea_WebMakeSpotEncounter(e)
+            this.m_spotEncounterList[iter] = e
+          }
 
           if (e.from.area === from && e.to.area === to) {
             if (e.path === null) {
@@ -244151,6 +245476,18 @@
       }
     }
 
+    // JS: the vectors, the trace result and the layers (MAX_GROUND_LAYERS) of
+    // GetGroundHeight, made once: it runs many times a frame, does not call
+    // itself and keeps none of them, and a layer is written before it is read.
+    // up is Vector(0, 0, offset).
+    var GetGroundHeight_to = [0, 0, 0]
+    var GetGroundHeight_up = [0, 0, 0]
+    var GetGroundHeight_from = [0, 0, 0]
+    var GetGroundHeight_result = new TraceResult()
+    var GetGroundHeight_layer = Q_array(16, function () {
+      return { ground: 0, normal: Vector() }
+    })
+
     // JS: "height" is a one-element array that receives the height; "normal" is
     // optional and receives the normal (copied in place)
     function GetGroundHeight(pos, height, normal) {
@@ -244158,14 +245495,14 @@
         normal = null
       }
 
-      var to = Vector()
+      var to = GetGroundHeight_to
       to[0] = pos[0]
       to[1] = pos[1]
       to[2] = pos[2] - Q_fround(9999.9)
 
       var offset
-      var from
-      var result = new TraceResult()
+      var from = GetGroundHeight_from
+      var result = GetGroundHeight_result
       var ignore = null
       // eslint-disable-next-line no-unused-vars
       var ground = 0.0
@@ -244176,13 +245513,12 @@
       var MAX_GROUND_LAYERS = 16
 
       // JS: struct GroundLayerInfo { float ground; Vector normal; }
-      var layer = Q_array(MAX_GROUND_LAYERS, function () {
-        return { ground: 0, normal: Vector() }
-      })
+      var layer = GetGroundHeight_layer
 
       var layerCount = 0
       for (offset = 1.0; offset < maxOffset; offset = offset + inc) {
-        from = VecAdd(pos, Vector(0, 0, offset))
+        GetGroundHeight_up[2] = offset
+        VectorAdd(pos, GetGroundHeight_up, from)
 
         UTIL_TraceLine(from, to, ignore_monsters, dont_ignore_glass, ignore, result)
 
@@ -244235,6 +245571,9 @@
       return true
     }
 
+    var GetSimpleGroundHeight_to = [0, 0, 0]
+    var GetSimpleGroundHeight_result = new TraceResult()
+
     // Return the "simple" ground height below this point in "height".
     // This function is much faster, but less tolerant. Make sure the give position is "well behaved".
     // Return false if position is invalid (outside of map, in a solid area, etc).
@@ -244244,12 +245583,13 @@
         normal = null
       }
 
-      var to = Vector()
+      // JS: to and the trace result are made once (as in GetGroundHeight)
+      var to = GetSimpleGroundHeight_to
       to[0] = pos[0]
       to[1] = pos[1]
       to[2] = pos[2] - Q_fround(9999.9)
 
-      var result = new TraceResult()
+      var result = GetSimpleGroundHeight_result
 
       UTIL_TraceLine(pos, to, ignore_monsters, dont_ignore_glass, null, result)
 
@@ -244610,6 +245950,11 @@
       return this.m_grid && this.m_areaCount > 0 ? true : false
     }
 
+    // JS: the vector testPos of GetNavArea, made once (it runs many times a
+    // frame, does not call itself and keeps none of it); up is Vector(0, 0, 5).
+    var CNavAreaGrid_GetNavArea_testPos = [0, 0, 0]
+    var CNavAreaGrid_GetNavArea_up = [0, 0, 5]
+
     // Given a position, return the nav area that IsOverlapping and is *immediately* beneath it
     CNavAreaGrid.prototype.GetNavArea = function (pos, beneathLimit) {
       if (beneathLimit === undefined) {
@@ -244628,7 +245973,8 @@
       // search cell list to find correct area
       var use = null
       var useZ = Q_fround(-99999999.9)
-      var testPos = VecAdd(pos, Vector(0, 0, 5))
+      var testPos = CNavAreaGrid_GetNavArea_testPos
+      VectorAdd(pos, CNavAreaGrid_GetNavArea_up, testPos)
 
       for (var iter = 0; iter < list.length; iter++) {
         var area = list[iter]
@@ -244659,6 +246005,17 @@
       return use
     }
 
+    // JS: the vectors and the trace result of GetNearestNavArea, made once (it
+    // runs every frame for each player off the mesh, does not call itself and
+    // keeps none of them); up is Vector(0, 0, HalfHumanHeight).
+    var CNavAreaGrid_GetNearestNavArea_source = [0, 0, 0]
+    var CNavAreaGrid_GetNearestNavArea_sourceZ = [0]
+    var CNavAreaGrid_GetNearestNavArea_areaPos = [0, 0, 0]
+    var CNavAreaGrid_GetNearestNavArea_delta = [0, 0, 0]
+    var CNavAreaGrid_GetNearestNavArea_up = [0, 0, HalfHumanHeight]
+    var CNavAreaGrid_GetNearestNavArea_end = [0, 0, 0]
+    var CNavAreaGrid_GetNearestNavArea_result = new TraceResult()
+
     // Given a position in the world, return the nav area that is closest
     // and at the same height, or beneath it.
     // Used to find initial area if we start off of the mesh.
@@ -244681,11 +246038,11 @@
       }
 
       // ensure source position is well behaved
-      var source = Vector()
+      var source = CNavAreaGrid_GetNearestNavArea_source
       source[0] = pos[0]
       source[1] = pos[1]
 
-      var sourceZ = [0]
+      var sourceZ = CNavAreaGrid_GetNearestNavArea_sourceZ
       if (GetGroundHeight(pos, sourceZ) === false) {
         return null
       }
@@ -244696,27 +246053,27 @@
       // TODO: Step incrementally using grid for speed
 
       // find closest nav area
+      // JS: areaPos, the difference, the end of the trace and its result are
+      // made once (GetClosestPointOnArea writes the whole of areaPos; the
+      // trace fills its result): this loop visits every area of the map.
+      var areaPos = CNavAreaGrid_GetNearestNavArea_areaPos
+      var delta = CNavAreaGrid_GetNearestNavArea_delta
       for (var iter = 0; iter < TheNavAreaList.length; iter++) {
         var area = TheNavAreaList[iter]
 
-        var areaPos = Vector()
         area.GetClosestPointOnArea(source, areaPos)
 
-        var distSq = VecLengthSqr(VecSub(areaPos, source))
+        VectorSubtract(areaPos, source, delta)
+        var distSq = VecLengthSqr(delta)
 
         // keep the closest area
         if (distSq < closeDistSq) {
           // check LOS to area
           if (!anyZ) {
-            var result = new TraceResult()
-            UTIL_TraceLine(
-              source,
-              VecAdd(areaPos, Vector(0, 0, HalfHumanHeight)),
-              ignore_monsters,
-              ignore_glass,
-              null,
-              result
-            )
+            var result = CNavAreaGrid_GetNearestNavArea_result
+            var end = CNavAreaGrid_GetNearestNavArea_end
+            VectorAdd(areaPos, CNavAreaGrid_GetNearestNavArea_up, end)
+            UTIL_TraceLine(source, end, ignore_monsters, ignore_glass, null, result)
             if (result.flFraction !== 1.0) {
               continue
             }
@@ -245358,32 +246715,33 @@
         return true
       }
 
+      // JS: each encounter is kept as a record until its first use (see
+      // NavArea_webEncounters): the values that C puts in the encounter are
+      // written to the record, and the list gets the offset of the record
       var dir = [0]
       var t = [0]
       for (e = 0; e < encounterCount[0]; e++) {
-        encounter = new SpotEncounter()
-
         if (!NavFile_ReadUint32(file, v)) {
           return false
         }
-        encounter.from.id = v[0]
+        var fromID = v[0] // encounter.from.id
 
         dir[0] = 0
         if (!NavFile_ReadUint8(file, dir)) {
           return false
         }
 
-        encounter.fromDir = dir[0]
+        var fromDir = dir[0] // encounter.fromDir
 
         if (!NavFile_ReadUint32(file, v)) {
           return false
         }
-        encounter.to.id = v[0]
+        // encounter.to.id = v[0]
         if (!NavFile_ReadUint8(file, dir)) {
           return false
         }
 
-        encounter.toDir = dir[0]
+        // encounter.toDir = dir[0]
 
         // read list of spots along this path
         spotCount[0] = 0
@@ -245391,27 +246749,29 @@
           return false
         }
 
-        // JS: the list is made with its length (NavFile_NewList)
-        encounter.spotList = NavFile_NewList(file, spotCount[0], 5)
+        var record = NavArea_WebKeepEncounter(
+          fromID,
+          fromDir,
+          v[0],
+          dir[0],
+          spotCount[0]
+        )
         for (s = 0; s < spotCount[0]; s++) {
-          // JS: a new SpotOrder for each element (push_back of C copies it)
-          var order = new SpotOrder()
           if (!NavFile_ReadUint32(file, v)) {
             return false
           }
-          order.id = v[0]
+          // order.id = v[0]
 
           t[0] = 0
           if (!NavFile_ReadUint8(file, t)) {
             return false
           }
 
-          order.t = Q_fround(t[0] / 255.0)
-
-          encounter.spotList[s] = order
+          // order.t = float(t) / 255.0f
+          NavArea_WebKeepSpotOrder(v[0], t[0])
         }
 
-        this.m_spotEncounterList.push(encounter)
+        this.m_spotEncounterList.push(record)
       }
 
       if (version >= NAV_VERSION) {
@@ -245481,42 +246841,46 @@
       }
 
       // resolve spot encounter IDs
+      // JS: the encounters of the file are records here (see
+      // NavArea_webEncounters): their IDs are checked as C resolves them, with
+      // the same errors, and NavArea_WebMakeSpotEncounter resolves them again
+      // when it makes the encounter. Only an edit changes the areas and the
+      // spots, and every encounter is made before one (EditNavAreas), so they
+      // get the areas and spots of C. A record has the from ID at 0, the to ID
+      // at 5, the spot count at 10, and the spot IDs from 11, 5 bytes apart.
+      var view = NavArea_webEncounters
       for (var e = 0; e < this.m_spotEncounterList.length; e++) {
-        var spote = this.m_spotEncounterList[e]
+        var record = this.m_spotEncounterList[e]
 
-        spote.from.area = TheNavAreaGrid.GetNavAreaByID(spote.from.id)
-        if (!spote.from.area) {
+        if (!TheNavAreaGrid.GetNavAreaByID(view.getUint32(record, true))) {
           CONSOLE_ECHO(
             'ERROR: Corrupt navigation data. Missing "from" Navigation Area for Encounter Spot.\n'
           )
           error = NAV_CORRUPT_DATA
         }
 
-        spote.to.area = TheNavAreaGrid.GetNavAreaByID(spote.to.id)
-        if (!spote.to.area) {
+        if (!TheNavAreaGrid.GetNavAreaByID(view.getUint32(record + 5, true))) {
           CONSOLE_ECHO(
             'ERROR: Corrupt navigation data. Missing "to" Navigation Area for Encounter Spot.\n'
           )
           error = NAV_CORRUPT_DATA
         }
 
-        if (spote.from.area && spote.to.area) {
-          // compute path
-          // JS: WebComputeSpotEncounterPath computes it later, with the same
-          // code: at the first use of the encounter (GetSpotEncounter), or
-          // before the first edit of the areas (EditNavAreas). The path depends
-          // only on the extents and corner heights of this area and of the two
-          // areas, which only an edit changes, so it is the same. The bots use
-          // few of the 11,344 encounters of de_dust2, and a path is a Ray of two
-          // Arrays (116 bytes).
-          NavArea_webPendingPaths = true
-        }
+        // compute path (C: when both areas are found)
+        // JS: WebComputeSpotEncounterPath computes it later, with the same
+        // code: at the first use of the encounter (GetSpotEncounter), or
+        // before the first edit of the areas (EditNavAreas). The path depends
+        // only on the extents and corner heights of this area and of the two
+        // areas, which only an edit changes, so it is the same. The bots use
+        // few of the 11,344 encounters of de_dust2, and a path is a Ray of two
+        // Arrays (116 bytes). The flag is set for every record, so that
+        // EditNavAreas makes the encounters too.
+        NavArea_webPendingPaths = true
 
         // resolve HidingSpot IDs
-        for (var s = 0; s < spote.spotList.length; s++) {
-          var order = spote.spotList[s]
-          order.spot = GetHidingSpotByID(order.id)
-          if (!order.spot) {
+        var spotCount = view.getUint8(record + 10)
+        for (var s = 0; s < spotCount; s++) {
+          if (!GetHidingSpotByID(view.getUint32(record + 11 + 5 * s, true))) {
             CONSOLE_ECHO("ERROR: Corrupt navigation data. Missing Hiding Spot\n")
             error = NAV_CORRUPT_DATA
           }
@@ -245539,8 +246903,134 @@
       return error
     }
 
-    // JS only: true while an encounter loaded from the nav file has no path yet
+    // JS only: true while an encounter loaded from the nav file is not made yet,
+    // or has no path yet
     var NavArea_webPendingPaths = false
+
+    // JS only: the encounters of the nav file are made at their first use.
+    // de_dust2 has 11,344 of them, with 26,988 spot orders: as objects (a
+    // SpotEncounter, its two NavConnects, its list, a SpotOrder for each spot)
+    // they took 2.1 MB, and the bots use few. CNavArea::Load writes the values
+    // of each encounter here, a record with the sizes and in the order of the
+    // file (from ID 4 bytes, from direction 1, to ID 4, to direction 1, spot
+    // count 1, then the ID 4 and t 1 of each spot), and puts the offset of the
+    // record in m_spotEncounterList, where C puts the encounter. The encounter
+    // is made by NavArea_WebMakeSpotEncounter, from GetSpotEncounter (the one
+    // asked for) or NavArea_WebComputeSpotEncounterPaths (all of them).
+    // DestroyHidingSpots, which empties every list, drops the records.
+    var NavArea_webEncounters = null // a DataView, or null
+    var NavArea_webEncountersUsed = 0 // its bytes written, while a file loads
+
+    // JS only: room for the records of the areas of a nav file with size bytes
+    // left (a record holds the bytes the file has for it, so never more)
+    function NavArea_WebBeginEncounters(size) {
+      NavArea_webEncounters = new DataView(new ArrayBuffer(size))
+      NavArea_webEncountersUsed = 0
+    }
+
+    // JS only: the records of the areas loaded, in an array of their size
+    function NavArea_WebEndEncounters() {
+      var used = NavArea_webEncountersUsed
+      var bytes = new Uint8Array(used)
+      bytes.set(new Uint8Array(NavArea_webEncounters.buffer, 0, used))
+      NavArea_webEncounters = new DataView(bytes.buffer)
+    }
+
+    // JS only: writes the record of an encounter (but its spots, see
+    // NavArea_WebKeepSpotOrder), and gives its offset
+    function NavArea_WebKeepEncounter(fromID, fromDir, toID, toDir, spotCount) {
+      var view = NavArea_webEncounters
+      var record = NavArea_webEncountersUsed
+
+      view.setUint32(record, fromID, true)
+      view.setUint8(record + 4, fromDir)
+      view.setUint32(record + 5, toID, true)
+      view.setUint8(record + 9, toDir)
+      view.setUint8(record + 10, spotCount)
+      NavArea_webEncountersUsed = record + 11
+      return record
+    }
+
+    // JS only: writes the ID and t of the next spot of the record being written
+    function NavArea_WebKeepSpotOrder(id, t) {
+      var view = NavArea_webEncounters
+      var at = NavArea_webEncountersUsed
+
+      view.setUint32(at, id, true)
+      view.setUint8(at + 4, t)
+      NavArea_webEncountersUsed = at + 5
+    }
+
+    // JS only: the values of the record of an encounter, at the offset record
+    function NavArea_WebEncounterFromID(record) {
+      return NavArea_webEncounters.getUint32(record, true)
+    }
+
+    function NavArea_WebEncounterToID(record) {
+      return NavArea_webEncounters.getUint32(record + 5, true)
+    }
+
+    function NavArea_WebEncounterSpotCount(record) {
+      return NavArea_webEncounters.getUint8(record + 10)
+    }
+
+    // JS only: true if the encounter of a record goes from the area from to the
+    // area to, as e.from.area == from && e.to.area == to of the encounter that
+    // C resolved in PostLoad (GetNavAreaByID gives null or an area of that ID)
+    function NavArea_WebEncounterIs(record, from, to) {
+      var fromID = NavArea_WebEncounterFromID(record)
+      var toID = NavArea_WebEncounterToID(record)
+
+      return (
+        from.m_id === fromID &&
+        to.m_id === toID &&
+        TheNavAreaGrid.GetNavAreaByID(fromID) === from &&
+        TheNavAreaGrid.GetNavAreaByID(toID) === to
+      )
+    }
+
+    // JS only: makes the encounter of a record, with the values that
+    // CNavArea::Load and PostLoad give it in C (but its path, see PostLoad)
+    function NavArea_WebMakeSpotEncounter(record) {
+      var encounter = new SpotEncounter()
+      var view = NavArea_webEncounters
+      var s
+
+      encounter.from.id = view.getUint32(record, true)
+      encounter.fromDir = view.getUint8(record + 4)
+      encounter.to.id = view.getUint32(record + 5, true)
+      encounter.toDir = view.getUint8(record + 9)
+
+      var spotCount = view.getUint8(record + 10)
+      encounter.spotList = new Array(spotCount)
+      for (s = 0; s < spotCount; s++) {
+        var order = new SpotOrder()
+        order.id = view.getUint32(record + 11 + 5 * s, true)
+        order.t = Q_fround(view.getUint8(record + 15 + 5 * s) / 255.0)
+        encounter.spotList[s] = order
+      }
+
+      // resolve spot encounter IDs
+      encounter.from.area = TheNavAreaGrid.GetNavAreaByID(encounter.from.id)
+      encounter.to.area = TheNavAreaGrid.GetNavAreaByID(encounter.to.id)
+
+      // resolve HidingSpot IDs
+      for (s = 0; s < spotCount; s++) {
+        encounter.spotList[s].spot = GetHidingSpotByID(encounter.spotList[s].id)
+      }
+
+      return encounter
+    }
+
+    // JS only: the length of the spot list of an encounter of a list, made or
+    // not
+    function NavArea_WebSpotListLength(encounter) {
+      if (typeof encounter === "number") {
+        return NavArea_WebEncounterSpotCount(encounter)
+      }
+
+      return encounter.spotList.length
+    }
 
     // JS only: makes and computes the path of an encounter of this area, as
     // PostLoad does in C (see there)
@@ -245557,7 +247047,8 @@
       spote.path.to[2] = spote.to.area.GetZ(spote.path.to) + eyeHeight
     }
 
-    // JS only: computes every path that PostLoad left for later
+    // JS only: makes every encounter and computes every path that PostLoad left
+    // for later
     function NavArea_WebComputeSpotEncounterPaths() {
       if (!NavArea_webPendingPaths) {
         return
@@ -245568,6 +247059,10 @@
         var area = TheNavAreaList[iter]
         for (var e = 0; e < area.m_spotEncounterList.length; e++) {
           var spote = area.m_spotEncounterList[e]
+          if (typeof spote === "number") {
+            spote = NavArea_WebMakeSpotEncounter(spote)
+            area.m_spotEncounterList[e] = spote
+          }
           if (spote.path === null && spote.from.area && spote.to.area) {
             area.WebComputeSpotEncounterPath(spote)
           }
@@ -245807,6 +247302,8 @@
       extent.hi[1] = Q_fround(-9999999999.9)
 
       // load the areas and compute total extent
+      // JS: with room for the records of their encounters (NavArea_webEncounters)
+      NavArea_WebBeginEncounters(navFile.m_bytesLeft)
       for (var i = 0; i < count[0]; i++) {
         // the list owns the area before it loads, so a failed load frees it with the rest
         area = new CNavArea()
@@ -245851,6 +247348,7 @@
           extent.hi[1] = areaExtent.hi[1]
         }
       }
+      NavArea_WebEndEncounters()
 
       // add the areas to the grid
       TheNavAreaGrid.Initialize(
@@ -248481,6 +249979,10 @@
     // Determine the length of the line of sight covered by each smoke cloud,
     // and sum them (overlap is additive for obstruction).
     // If the overlap exceeds the threshold, the bot can't see through.
+    // JS: the vector sightDir of IsLineBlockedBySmoke, made once (the bots call
+    // it many times a frame; it does not call itself and keeps none of it).
+    var CBotManager_IsLineBlockedBySmoke_sightDir = [0, 0, 0]
+
     CBotManager.prototype.IsLineBlockedBySmoke = function (from, to) {
       var smokeRadiusSq = smokeRadius * smokeRadius
 
@@ -248488,7 +249990,8 @@
       var totalSmokedLength = 0.0
 
       // compute unit vector and length of line of sight segment
-      var sightDir = VecSub(to, from)
+      var sightDir = CBotManager_IsLineBlockedBySmoke_sightDir
+      VectorSubtract(to, from, sightDir)
       var sightLength = VecNormalizeInPlace(sightDir)
 
       var iter = 0
@@ -249199,6 +250702,10 @@
       return false
     }
 
+    // JS: the usercmd_t of ExecuteCommand, made once (it runs for each bot,
+    // every frame): what PLAYER_RUN_MOVE reads of it is written at each call.
+    var CBot_ExecuteCommand_botCmd = new usercmd_t()
+
     CBot.prototype.ExecuteCommand = function () {
       var adjustedMSec
 
@@ -249216,7 +250723,7 @@
       }
 
       // Run mimic command
-      var botCmd = new usercmd_t()
+      var botCmd = CBot_ExecuteCommand_botCmd
       if (!this.RunMimicCommand(botCmd)) {
         botCmd.forwardmove = this.m_forwardSpeed
         botCmd.sidemove = this.m_strafeSpeed
@@ -260287,7 +261794,9 @@
           var encounterList = TheNavAreaList[i].m_spotEncounterList
           for (j = 0; j < encounterList.length; j++) {
             encounterCount = encounterCount + 1
-            spotOrderCount = spotOrderCount + encounterList[j].spotList.length
+            // JS: an encounter of the nav file may not be made yet (a number)
+            spotOrderCount =
+              spotOrderCount + NavArea_WebSpotListLength(encounterList[j])
           }
         }
 
@@ -262665,7 +264174,8 @@
           //if (m_bot->GetHostageEscortCount())
           //	dist *= 100.0f;
         } else {
-          dist = VecLength(VecSub(area.GetCenter(), fromArea.GetCenter()))
+          // JS: no new Vector (a path search calls this for every area it opens)
+          dist = VecSubLength(area.GetCenter(), fromArea.GetCenter())
         }
 
         // compute distance travelled along path so far
@@ -265288,6 +266798,14 @@
       return UNDEFINED_PLACE
     }
 
+    // JS: the vectors of MoveTowardsPosition, made once: it runs for each bot
+    // every frame, does not call itself and keeps none of them.
+    var CCSBot_MoveTowardsPosition_ground = [0]
+    var CCSBot_MoveTowardsPosition_aheadRay = [0, 0, 0]
+    var CCSBot_MoveTowardsPosition_stepAhead = [0, 0, 0]
+    var CCSBot_MoveTowardsPosition_normal = [0, 0, 0]
+    var CCSBot_MoveTowardsPosition_to = [0, 0]
+
     CCSBot.prototype.MoveTowardsPosition = function (pos) {
       // Jump up on ledges
       // Because we may not be able to get to our goal position and enter the next
@@ -265303,24 +266821,24 @@
         !this.IsOnLadder() &&
         !this.m_isJumpCrouching
       ) {
-        var ground = [0]
-        var aheadRay = Vector(
-          pos[0] - this.pev.origin[0],
-          pos[1] - this.pev.origin[1],
-          0
-        )
+        // JS: the vectors are made once (see above)
+        var ground = CCSBot_MoveTowardsPosition_ground
+        var aheadRay = CCSBot_MoveTowardsPosition_aheadRay
+        aheadRay[0] = pos[0] - this.pev.origin[0]
+        aheadRay[1] = pos[1] - this.pev.origin[1]
+        aheadRay[2] = 0
         VecNormalizeInPlace(aheadRay)
 
         // look far ahead to allow us to smoothly jump over gaps, ledges, etc
         // only jump if ground is flat at lookahead spot to avoid jumping up slopes
         var jumped = false
         var lookAheadRange
-        var stepAhead
+        var stepAhead = CCSBot_MoveTowardsPosition_stepAhead
 
         if (this.IsRunning()) {
           var farLookAheadRange = 80.0
-          var normal = Vector()
-          stepAhead = VecAdd(this.pev.origin, VecMul(aheadRay, farLookAheadRange))
+          var normal = CCSBot_MoveTowardsPosition_normal
+          VectorMA(this.pev.origin, farLookAheadRange, aheadRay, stepAhead)
           stepAhead[2] = stepAhead[2] + HalfHumanHeight
 
           if (this.GetSimpleGroundHeightWithFloor(stepAhead, ground, normal)) {
@@ -265334,7 +266852,7 @@
           // close up jumping
           // cant be less or will miss jumps over low walls
           lookAheadRange = 30.0
-          stepAhead = VecAdd(this.pev.origin, VecMul(aheadRay, lookAheadRange))
+          VectorMA(this.pev.origin, lookAheadRange, aheadRay, stepAhead)
           stepAhead[2] = stepAhead[2] + HalfHumanHeight
 
           if (this.GetSimpleGroundHeightWithFloor(stepAhead, ground)) {
@@ -265345,7 +266863,7 @@
         if (!jumped) {
           // about to fall gap-jumping
           lookAheadRange = 10.0
-          stepAhead = VecAdd(this.pev.origin, VecMul(aheadRay, lookAheadRange))
+          VectorMA(this.pev.origin, lookAheadRange, aheadRay, stepAhead)
           stepAhead[2] = stepAhead[2] + HalfHumanHeight
 
           if (this.GetSimpleGroundHeightWithFloor(stepAhead, ground)) {
@@ -265357,16 +266875,21 @@
       // compute our current forward and lateral vectors
       var angle = this.pev.v_angle[1]
 
-      var dir = Vector2D(BotCOS(angle), BotSIN(angle))
-      var lat = Vector2D(-dir[1], dir[0])
+      // JS: dir and lat as numbers, to made once
+      var dirX = BotCOS(angle)
+      var dirY = BotSIN(angle)
+      var latX = -dirY
+      var latY = dirX
 
       // compute unit vector to goal position
-      var to = Vector2D(pos[0] - this.pev.origin[0], pos[1] - this.pev.origin[1])
+      var to = CCSBot_MoveTowardsPosition_to
+      to[0] = pos[0] - this.pev.origin[0]
+      to[1] = pos[1] - this.pev.origin[1]
       Vec2DNormalizeInPlace(to)
 
       // move towards the position independant of our view direction
-      var toProj = to[0] * dir[0] + to[1] * dir[1]
-      var latProj = to[0] * lat[0] + to[1] * lat[1]
+      var toProj = to[0] * dirX + to[1] * dirY
+      var latProj = to[0] * latX + to[1] * latY
 
       var c = 0.25
       if (toProj > c) {
@@ -266316,6 +267839,17 @@
     // Return the closest point to our current position on our current path
     // If "local" is true, only check the portion of the path surrounding m_pathIndex.
     // JS: close is filled in place (or null).
+    // JS: the vectors of FindOurPositionOnPath, made once: it runs for each bot
+    // every frame, does not call itself and keeps none of them. up is
+    // Vector(0, 0, HalfHumanHeight).
+    var CCSBot_FindOurPositionOnPath_along = [0, 0, 0]
+    var CCSBot_FindOurPositionOnPath_toFeet = [0, 0, 0]
+    var CCSBot_FindOurPositionOnPath_feet = [0, 0, 0]
+    var CCSBot_FindOurPositionOnPath_eyes = [0, 0, 0]
+    var CCSBot_FindOurPositionOnPath_pos = [0, 0, 0]
+    var CCSBot_FindOurPositionOnPath_probe = [0, 0, 0]
+    var CCSBot_FindOurPositionOnPath_up = [0, 0, HalfHumanHeight]
+
     CCSBot.prototype.FindOurPositionOnPath = function (close, local) {
       if (local === undefined) {
         local = false
@@ -266325,11 +267859,17 @@
         return -1
       }
 
-      var along
-      var toFeet
-      var feet = Vector(this.pev.origin[0], this.pev.origin[1], this.GetFeetZ())
-      var eyes = VecAdd(feet, Vector(0, 0, HalfHumanHeight)) // in case we're crouching
-      var pos
+      // JS: the vectors are made once (see above), and the results of the
+      // operators written into them
+      var along = CCSBot_FindOurPositionOnPath_along
+      var toFeet = CCSBot_FindOurPositionOnPath_toFeet
+      var feet = CCSBot_FindOurPositionOnPath_feet
+      feet[0] = this.pev.origin[0]
+      feet[1] = this.pev.origin[1]
+      feet[2] = this.GetFeetZ()
+      var eyes = CCSBot_FindOurPositionOnPath_eyes
+      VectorAdd(feet, CCSBot_FindOurPositionOnPath_up, eyes) // in case we're crouching
+      var pos = CCSBot_FindOurPositionOnPath_pos
       var from
       var to
       var length
@@ -266361,32 +267901,33 @@
         to = this.m_path[i].pos
 
         // compute ray along this path segment
-        along = VecSub(to, from)
+        VectorSubtract(to, from, along)
 
         // make it a unit vector along the path
         length = VecNormalizeInPlace(along)
 
         // compute vector from start of segment to our point
-        toFeet = VecSub(feet, from)
+        VectorSubtract(feet, from, toFeet)
 
         // find distance of closest point on ray
         closeLength = DotProduct(toFeet, along)
 
         // constrain point to be on path segment
         if (closeLength <= 0.0) {
-          pos = VecClone(from)
+          VectorCopy(from, pos)
         } else if (closeLength >= length) {
-          pos = VecClone(to)
+          VectorCopy(to, pos)
         } else {
-          pos = VecAdd(from, VecMul(along, closeLength))
+          VectorMA(from, closeLength, along, pos)
         }
 
-        distSq = VecLengthSqr(VecSub(pos, feet))
+        distSq = VecSubLengthSqr(pos, feet)
 
         // keep the closest point so far
         if (distSq < closeDistSq) {
           // don't use points we cant see
-          var probe = VecAdd(pos, Vector(0, 0, HalfHumanHeight))
+          var probe = CCSBot_FindOurPositionOnPath_probe
+          VectorAdd(pos, CCSBot_FindOurPositionOnPath_up, probe)
           if (!IsWalkableTraceLineClear(eyes, probe, WALK_THRU_EVERYTHING)) {
             continue
           }
@@ -266855,6 +268396,16 @@
       return this.m_isFriendInTheWay
     }
 
+    // JS: the vectors of FeelerReflexAdjustment, made once: it runs for each
+    // bot every frame, does not call itself and keeps none of them.
+    var CCSBot_FeelerReflexAdjustment_dir = [0, 0, 0]
+    var CCSBot_FeelerReflexAdjustment_lat = [0, 0, 0]
+    var CCSBot_FeelerReflexAdjustment_ground = [0]
+    var CCSBot_FeelerReflexAdjustment_normal = [0, 0, 0]
+    var CCSBot_FeelerReflexAdjustment_feet = [0, 0, 0]
+    var CCSBot_FeelerReflexAdjustment_from = [0, 0, 0]
+    var CCSBot_FeelerReflexAdjustment_to = [0, 0, 0]
+
     // Do reflex avoidance movements if our "feelers" are touched
     // JS: goalPosition is changed in place.
     CCSBot.prototype.FeelerReflexAdjustment = function (goalPosition) {
@@ -266866,8 +268417,16 @@
         return
       }
 
-      var dir = Vector(BotCOS(this.m_forwardAngle), BotSIN(this.m_forwardAngle), 0.0)
-      var lat = Vector(-dir[1], dir[0], 0.0)
+      // JS: the vectors of this function are made once (see above), and the
+      // results of the operators written into them
+      var dir = CCSBot_FeelerReflexAdjustment_dir
+      dir[0] = BotCOS(this.m_forwardAngle)
+      dir[1] = BotSIN(this.m_forwardAngle)
+      dir[2] = 0.0
+      var lat = CCSBot_FeelerReflexAdjustment_lat
+      lat[0] = -dir[1]
+      lat[1] = dir[0]
+      lat[2] = 0.0
 
       var feelerOffset = this.IsCrouching() ? 15.0 : 20.0
       var feelerLengthRun = 50.0 // 100 - too long for tight hallways (cs_747)
@@ -266880,8 +268439,8 @@
       feelerLength = this.IsCrouching() ? 20.0 : feelerLength
 
       // Feelers must follow floor slope
-      var ground = [0]
-      var normal = Vector()
+      var ground = CCSBot_FeelerReflexAdjustment_ground
+      var normal = CCSBot_FeelerReflexAdjustment_normal
 
       //m_eyePos = EyePosition();
       this.m_eyePos[0] = this.pev.origin[0] + this.pev.view_ofs[0]
@@ -266895,16 +268454,21 @@
       }
 
       // get forward vector along floor
-      dir = VecCross(lat, normal)
+      CrossProduct(lat, normal, dir)
 
       // correct the sideways vector
-      lat = VecCross(dir, normal)
+      CrossProduct(dir, normal, lat)
 
-      var feet = Vector(this.pev.origin[0], this.pev.origin[1], this.GetFeetZ())
+      var feet = CCSBot_FeelerReflexAdjustment_feet
+      feet[0] = this.pev.origin[0]
+      feet[1] = this.pev.origin[1]
+      feet[2] = this.GetFeetZ()
       feet[2] = feet[2] + feelerHeight
 
-      var from = VecAdd(feet, VecMul(lat, feelerOffset))
-      var to = VecAdd(from, VecMul(dir, feelerLength))
+      var from = CCSBot_FeelerReflexAdjustment_from
+      VectorMA(feet, feelerOffset, lat, from)
+      var to = CCSBot_FeelerReflexAdjustment_to
+      VectorMA(from, feelerLength, dir, to)
 
       var leftClear = IsWalkableTraceLineClear(from, to, WALK_THRU_EVERYTHING)
 
@@ -266931,8 +268495,8 @@
         }
       }
 
-      from = VecSub(feet, VecMul(lat, feelerOffset))
-      to = VecAdd(from, VecMul(dir, feelerLength))
+      VectorMA(feet, -feelerOffset, lat, from)
+      VectorMA(from, feelerLength, dir, to)
 
       var rightClear = IsWalkableTraceLineClear(from, to, WALK_THRU_EVERYTHING)
 
@@ -269467,6 +271031,10 @@
       this.pev.v_angle[2] = 0.0
     }
 
+    // JS: the trace result of IsVisible, made once (the bots call it many times
+    // a frame; it does not call itself and keeps none of it).
+    var CCSBot_IsVisible_result = new TraceResult()
+
     // Return true if we can see the point
     // JS: the overload IsVisible(const Vector *pos, bool testFOV) of C++.
     CCSBot.prototype.IsVisible = function (pos, testFOV) {
@@ -269491,7 +271059,8 @@
 
       // check line of sight
       // Must include CONTENTS_MONSTER to pick up all non-brush objects like barrels
-      var result = new TraceResult()
+      // JS: the trace result is made once (the trace fills it)
+      var result = CCSBot_IsVisible_result
       UTIL_TraceLine(
         this.GetEyePosition(),
         pos,
@@ -269508,6 +271077,13 @@
       return true
     }
 
+    // JS: the vectors of IsVisiblePlayer (see there); head is Vector(0, 0, 25),
+    // edge is Vector(perp.x * edgeOffset, perp.y * edgeOffset, 0).
+    var CCSBot_IsVisiblePlayer_spot = [0, 0, 0]
+    var CCSBot_IsVisiblePlayer_head = [0, 0, 25.0]
+    var CCSBot_IsVisiblePlayer_dir = [0, 0]
+    var CCSBot_IsVisiblePlayer_edge = [0, 0, 0]
+
     // Return true if we can see any part of the player
     // Check parts in order of importance. Return the first part seen in "visParts" if it is non-NULL.
     // JS: the overload IsVisible(CBasePlayer *pPlayer, bool testFOV, unsigned char
@@ -269521,7 +271097,10 @@
         return false
       }
 
-      var spot = VecClone(pPlayer.pev.origin)
+      // JS: spot, dir and the offsets are made once, and the sums written into
+      // spot (IsVisible keeps none of it; this runs for each enemy, every frame)
+      var spot = CCSBot_IsVisiblePlayer_spot
+      VectorCopy(pPlayer.pev.origin, spot)
       var testVisParts = CBot.NONE
 
       // finish chest check
@@ -269530,7 +271109,7 @@
       }
 
       // check top of head
-      spot = VecAdd(spot, Vector(0, 0, 25.0))
+      VectorAdd(spot, CCSBot_IsVisiblePlayer_head, spot)
 
       if (this.IsVisible(spot, testFOV)) {
         testVisParts = testVisParts | CBot.HEAD
@@ -269553,24 +271132,24 @@
 
       // check "edges"
       var edgeOffset = 13.0
-      var dir = VecMake2D(VecSub(pPlayer.pev.origin, this.pev.origin))
+      var dir = CCSBot_IsVisiblePlayer_dir
+      dir[0] = pPlayer.pev.origin[0] - this.pev.origin[0]
+      dir[1] = pPlayer.pev.origin[1] - this.pev.origin[1]
       Vec2DNormalizeInPlace(dir)
 
-      var perp = Vector2D(-dir[1], dir[0])
+      var perpX = -dir[1]
+      var perpY = dir[0]
 
-      spot = VecAdd(
-        pPlayer.pev.origin,
-        Vector(perp[0] * edgeOffset, perp[1] * edgeOffset, 0)
-      )
+      var edge = CCSBot_IsVisiblePlayer_edge
+      edge[0] = perpX * edgeOffset
+      edge[1] = perpY * edgeOffset
+      VectorAdd(pPlayer.pev.origin, edge, spot)
 
       if (this.IsVisible(spot, testFOV)) {
         testVisParts = testVisParts | CBot.LEFT_SIDE
       }
 
-      spot = VecSub(
-        pPlayer.pev.origin,
-        Vector(perp[0] * edgeOffset, perp[1] * edgeOffset, 0)
-      )
+      VectorSubtract(pPlayer.pev.origin, edge, spot)
 
       if (this.IsVisible(spot, testFOV)) {
         testVisParts = testVisParts | CBot.RIGHT_SIDE
@@ -269907,18 +271486,26 @@
       }
     }
 
+    // JS: the trace result and the vectors of BendLineOfSight, made once (it
+    // runs many times a frame, does not call itself and keeps none of them).
+    // up is Vector(0, 0, HalfHumanHeight); end is the end of each trace.
+    var CCSBot_BendLineOfSight_result = new TraceResult()
+    var CCSBot_BendLineOfSight_up = [0, 0, HalfHumanHeight]
+    var CCSBot_BendLineOfSight_end = [0, 0, 0]
+    var CCSBot_BendLineOfSight_v = [0, 0, 0]
+    var CCSBot_BendLineOfSight_rotPoint = [0, 0, 0]
+    var CCSBot_BendLineOfSight_ray = [0, 0, 0]
+    var CCSBot_BendLineOfSight_rayPoint = [0, 0, 0]
+
     // "Bend" our line of sight around corners until we can "see" the point.
     // JS: bend is an array that is filled in place.
     CCSBot.prototype.BendLineOfSight = function (eye, point, bend) {
+      var end = CCSBot_BendLineOfSight_end
+
       // if we can directly see the point, use it
-      var result = new TraceResult()
-      UTIL_TraceLine(
-        eye,
-        VecAdd(point, Vector(0, 0, HalfHumanHeight)),
-        ignore_monsters,
-        ENT(this.pev),
-        result
-      )
+      var result = CCSBot_BendLineOfSight_result
+      VectorAdd(point, CCSBot_BendLineOfSight_up, end)
+      UTIL_TraceLine(eye, end, ignore_monsters, ENT(this.pev), result)
 
       if (result.flFraction === 1.0 && !result.fStartSolid) {
         // can directly see point, no bending needed
@@ -269927,7 +271514,8 @@
       }
 
       // "bend" our line of sight until we can see the approach point
-      var v = VecSub(point, eye)
+      var v = CCSBot_BendLineOfSight_v
+      VectorSubtract(point, eye, v)
       var startAngle = UTIL_VecToYaw(v)
       var length = VecLength2D(v)
       VecNormalizeInPlace(v)
@@ -269942,24 +271530,23 @@
           var dy = BotSIN(actualAngle)
 
           // compute rotated point ray endpoint
-          var rotPoint = Vector(eye[0] + length * dx, eye[1] + length * dy, point[2])
+          var rotPoint = CCSBot_BendLineOfSight_rotPoint
+          rotPoint[0] = eye[0] + length * dx
+          rotPoint[1] = eye[1] + length * dy
+          rotPoint[2] = point[2]
 
           // JS: C++ declares a new TraceResult here (it hides the one above);
           // the traces fill it whole, so the same object is used.
-          UTIL_TraceLine(
-            eye,
-            VecAdd(rotPoint, Vector(0, 0, HalfHumanHeight)),
-            ignore_monsters,
-            ENT(this.pev),
-            result
-          )
+          VectorAdd(rotPoint, CCSBot_BendLineOfSight_up, end)
+          UTIL_TraceLine(eye, end, ignore_monsters, ENT(this.pev), result)
 
           // if this ray started in an obstacle, skip it
           if (result.fStartSolid) {
             continue
           }
 
-          var ray = VecSub(rotPoint, eye)
+          var ray = CCSBot_BendLineOfSight_ray
+          VectorSubtract(rotPoint, eye, ray)
           var rayLength = VecNormalizeInPlace(ray)
           var visibleLength = rayLength * result.flFraction
 
@@ -269971,16 +271558,12 @@
             bendLength = bendLength + bendStepSize
           ) {
             // compute point along ray
-            var rayPoint = VecAdd(eye, VecMul(ray, bendLength))
+            var rayPoint = CCSBot_BendLineOfSight_rayPoint
+            VectorMA(eye, bendLength, ray, rayPoint)
 
             // check if we can see approach point from this bend point
-            UTIL_TraceLine(
-              rayPoint,
-              VecAdd(point, Vector(0, 0, HalfHumanHeight)),
-              ignore_monsters,
-              ENT(this.pev),
-              result
-            )
+            VectorAdd(point, CCSBot_BendLineOfSight_up, end)
+            UTIL_TraceLine(rayPoint, end, ignore_monsters, ENT(this.pev), result)
 
             if (result.flFraction === 1.0 && !result.fStartSolid) {
               // target is visible from this bend point on the ray - use this point on the ray as our point
@@ -270017,6 +271600,19 @@
       }
     )
 
+    // JS: the locals threat (MAX_THREATS + 1 is MAX_CLIENTS + 1), result,
+    // visParts, d and to of FindMostDangerousThreat, made once (it runs for
+    // each bot, every frame; it does not call itself and keeps none of them).
+    var CCSBot_FindMostDangerousThreat_threat = Q_array(
+      MAX_CLIENTS + 1,
+      function () {
+        return { enemy: null, range: 0 }
+      }
+    )
+    var CCSBot_FindMostDangerousThreat_result = new TraceResult()
+    var CCSBot_FindMostDangerousThreat_visParts = [0]
+    var CCSBot_FindMostDangerousThreat_d = [0, 0, 0]
+
     CCSBot.prototype.FindMostDangerousThreat = function () {
       var i
       var j
@@ -270031,10 +271627,9 @@
       // JS: the local struct CloseInfo is an object { enemy, range }. One more
       // element than C++: the shift below writes threat[threatCount] when the
       // array is full (past the end in C++; it never happens, there are at most
-      // maxClients - 1 threats).
-      var threat = Q_array(MAX_THREATS + 1, function () {
-        return { enemy: null, range: 0 }
-      })
+      // maxClients - 1 threats). The array is made once (an element is written
+      // before it is read), as the trace result, visParts and the difference d.
+      var threat = CCSBot_FindMostDangerousThreat_threat
       var threatCount = 0
 
       var prevIndex = this.m_enemyQueueIndex - 1
@@ -270083,7 +271678,7 @@
         }
         // is it an enemy?
         if (this.BotRelationship(pPlayer) === CBot.BOT_TEAMMATE) {
-          result = new TraceResult()
+          result = CCSBot_FindMostDangerousThreat_result
           UTIL_TraceLine(
             this.GetEyePosition(),
             pPlayer.pev.origin,
@@ -270099,7 +271694,8 @@
             this.m_watchInfo[idx].isEnemy = false
 
             // keep track of our closest friend
-            var to = VecSub(this.pev.origin, pPlayer.pev.origin)
+            var to = CCSBot_FindMostDangerousThreat_d
+            VectorSubtract(this.pev.origin, pPlayer.pev.origin, to)
             var rangeSq = VecLengthSqr(to)
             if (rangeSq < closeFriendRange) {
               this.m_closestVisibleFriend.assign(pPlayer)
@@ -270117,7 +271713,7 @@
         }
 
         // check if this enemy is fully
-        var visParts = [0]
+        var visParts = CCSBot_FindMostDangerousThreat_visParts
         if (!this.IsVisiblePlayer(pPlayer, CHECK_FOV, visParts)) {
           continue
         }
@@ -270140,7 +271736,8 @@
         }
 
         // keep track of all visible threats
-        var d = VecSub(this.pev.origin, pPlayer.pev.origin)
+        var d = CCSBot_FindMostDangerousThreat_d
+        VectorSubtract(this.pev.origin, pPlayer.pev.origin, d)
         var distSq = VecLengthSqr(d)
 
         var pCurrentWeapon = pPlayer.m_pActiveItem
@@ -314088,10 +315685,20 @@
       return stop
     }
 
+    // JS: the one element arrays of CL_DrawCharacter, made once (it draws
+    // every letter of the HUD and the console; nothing it calls draws a letter).
+    // Each is written before it is read.
+    var CL_DrawCharacter_texw = [0]
+    var CL_DrawCharacter_texh = [0]
+    var CL_DrawCharacter_px = [0]
+    var CL_DrawCharacter_py = [0]
+    var CL_DrawCharacter_pw = [0]
+    var CL_DrawCharacter_ph = [0]
+
     // JS: number is a char code; color an rgba_t (array of 4 numbers) or null
     function CL_DrawCharacter(x, y, number, color, font, flags) {
-      var texw = [0]
-      var texh = [0]
+      var texw = CL_DrawCharacter_texw
+      var texh = CL_DrawCharacter_texh
       var rc
       var half
       var s1
@@ -314154,10 +315761,14 @@
       h = (rc.bottom - rc.top) * font.scale
 
       if (FBitSet(flags, FONT_DRAW_HUD)) {
-        px = [x]
-        py = [y]
-        pw = [w]
-        ph = [h]
+        px = CL_DrawCharacter_px
+        py = CL_DrawCharacter_py
+        pw = CL_DrawCharacter_pw
+        ph = CL_DrawCharacter_ph
+        px[0] = x
+        py[0] = y
+        pw[0] = w
+        ph[0] = h
         SPR_AdjustSize(px, py, pw, ph)
         x = px[0]
         y = py[0]
@@ -314745,9 +316356,18 @@
     non-local players interpolation
     ==================
     */
+    // JS: the locals of CL_PureOrigin, made once (it runs for each player in
+    // each frame, and does not call itself; each is written before it is read)
+    var CL_PureOrigin_pph0 = [null]
+    var CL_PureOrigin_pph1 = [null]
+    var CL_PureOrigin_q = [0, 0, 0, 0]
+    var CL_PureOrigin_q1 = [0, 0, 0, 0]
+    var CL_PureOrigin_q2 = [0, 0, 0, 0]
+    var CL_PureOrigin_delta = [0, 0, 0]
+
     function CL_PureOrigin(ent, t, outorigin, outangles) {
-      var pph0 = [null]
-      var pph1 = [null]
+      var pph0 = CL_PureOrigin_pph0
+      var pph1 = CL_PureOrigin_pph1
 
       // NOTE: ph0 is next, ph1 is a prev
       CL_FindInterpolationUpdates(ent, t, pph0, pph1)
@@ -314758,10 +316378,10 @@
       var t1 = ph1.animtime
 
       if (t0 !== 0.0) {
-        var q = [0, 0, 0, 0]
-        var q1 = [0, 0, 0, 0]
-        var q2 = [0, 0, 0, 0]
-        var delta = [0, 0, 0]
+        var q = CL_PureOrigin_q
+        var q1 = CL_PureOrigin_q1
+        var q2 = CL_PureOrigin_q2
+        var delta = CL_PureOrigin_delta
         var frac
 
         VectorSubtract(ph0.origin, ph1.origin, delta)
@@ -314794,15 +316414,27 @@
     non-players interpolation
     ==================
     */
+    // JS: the locals of CL_InterpolateModel, made once (it runs for each moving
+    // entity in each frame, and does not call itself; each is written before
+    // it is read)
+    var CL_InterpolateModel_pph0 = [null]
+    var CL_InterpolateModel_pph1 = [null]
+    var CL_InterpolateModel_origin = [0, 0, 0]
+    var CL_InterpolateModel_angles = [0, 0, 0]
+    var CL_InterpolateModel_delta = [0, 0, 0]
+    var CL_InterpolateModel_q = [0, 0, 0, 0]
+    var CL_InterpolateModel_q1 = [0, 0, 0, 0]
+    var CL_InterpolateModel_q2 = [0, 0, 0, 0]
+
     function CL_InterpolateModel(e) {
-      var pph0 = [null]
-      var pph1 = [null]
-      var origin = [0, 0, 0]
-      var angles = [0, 0, 0]
-      var delta = [0, 0, 0]
-      var q = [0, 0, 0, 0]
-      var q1 = [0, 0, 0, 0]
-      var q2 = [0, 0, 0, 0]
+      var pph0 = CL_InterpolateModel_pph0
+      var pph1 = CL_InterpolateModel_pph1
+      var origin = CL_InterpolateModel_origin
+      var angles = CL_InterpolateModel_angles
+      var delta = CL_InterpolateModel_delta
+      var q = CL_InterpolateModel_q
+      var q1 = CL_InterpolateModel_q1
+      var q2 = CL_InterpolateModel_q2
 
       VectorCopy(e.curstate.origin, e.origin)
       VectorCopy(e.curstate.angles, e.angles)
@@ -314888,9 +316520,14 @@
     interpolate non-local clients
     =============
     */
+    // JS: the locals origin and angles of CL_ComputePlayerOrigin, made once (it
+    // does not call itself; CL_PureOrigin writes both before they are read)
+    var CL_ComputePlayerOrigin_origin = [0, 0, 0]
+    var CL_ComputePlayerOrigin_angles = [0, 0, 0]
+
     function CL_ComputePlayerOrigin(ent) {
-      var origin = [0, 0, 0]
-      var angles = [0, 0, 0]
+      var origin = CL_ComputePlayerOrigin_origin
+      var angles = CL_ComputePlayerOrigin_angles
 
       if (!ent.player) {
         return
@@ -322851,26 +324488,30 @@
     another debugging aids, shows pressed buttons
     ==============
     */
+    // JS: the table of SCR_DrawUserCmd, made once (C makes it on the stack of
+    // each call; the function runs every frame); never change it
+    var SCR_DrawUserCmd_buttons = [
+      { mask: IN_ATTACK, name: "attack" },
+      { mask: IN_JUMP, name: "jump" },
+      { mask: IN_DUCK, name: "duck" },
+      { mask: IN_FORWARD, name: "forward" },
+      { mask: IN_BACK, name: "back" },
+      { mask: IN_USE, name: "use" },
+      { mask: IN_CANCEL, name: "cancel" },
+      { mask: IN_LEFT, name: "left" },
+      { mask: IN_RIGHT, name: "right" },
+      { mask: IN_MOVELEFT, name: "moveleft" },
+      { mask: IN_MOVERIGHT, name: "moveright" },
+      { mask: IN_ATTACK2, name: "attack2" },
+      { mask: IN_RUN, name: "run" },
+      { mask: IN_RELOAD, name: "reload" },
+      { mask: IN_ALT1, name: "alt1" },
+      { mask: IN_SCORE, name: "score" },
+    ]
+
     function SCR_DrawUserCmd() {
       var pcmd = cl.commands[(cls.netchan.outgoing_sequence - 1) & CL_UPDATE_MASK()]
-      var buttons = [
-        { mask: IN_ATTACK, name: "attack" },
-        { mask: IN_JUMP, name: "jump" },
-        { mask: IN_DUCK, name: "duck" },
-        { mask: IN_FORWARD, name: "forward" },
-        { mask: IN_BACK, name: "back" },
-        { mask: IN_USE, name: "use" },
-        { mask: IN_CANCEL, name: "cancel" },
-        { mask: IN_LEFT, name: "left" },
-        { mask: IN_RIGHT, name: "right" },
-        { mask: IN_MOVELEFT, name: "moveleft" },
-        { mask: IN_MOVERIGHT, name: "moveright" },
-        { mask: IN_ATTACK2, name: "attack2" },
-        { mask: IN_RUN, name: "run" },
-        { mask: IN_RELOAD, name: "reload" },
-        { mask: IN_ALT1, name: "alt1" },
-        { mask: IN_SCORE, name: "score" },
-      ]
+      var buttons = SCR_DrawUserCmd_buttons
       var font = Con_GetCurFont()
       var msg
       var ypos = 100
@@ -329427,11 +331068,27 @@
     draw hudsprite routine
     ====================
     */
+    // JS: the locals of SPR_DrawGeneric, made once: the one element arrays of
+    // its float pointers and its wrect_t (the HUD draws its numbers and icons
+    // with it every frame; nothing it calls draws a sprite). Each is written
+    // before it is read.
+    var SPR_DrawGeneric_s1 = [0]
+    var SPR_DrawGeneric_s2 = [0]
+    var SPR_DrawGeneric_t1 = [0]
+    var SPR_DrawGeneric_t2 = [0]
+    var SPR_DrawGeneric_w = [0]
+    var SPR_DrawGeneric_h = [0]
+    var SPR_DrawGeneric_rc = new wrect_t()
+    var SPR_DrawGeneric_px = [0]
+    var SPR_DrawGeneric_py = [0]
+    var SPR_DrawGeneric_pwidth = [0]
+    var SPR_DrawGeneric_pheight = [0]
+
     function SPR_DrawGeneric(frame, x, y, width, height, prc) {
-      var s1 = [0]
-      var s2 = [0]
-      var t1 = [0]
-      var t2 = [0]
+      var s1 = SPR_DrawGeneric_s1
+      var s2 = SPR_DrawGeneric_s2
+      var t1 = SPR_DrawGeneric_t1
+      var t2 = SPR_DrawGeneric_t2
       var w
       var h
       var texnum
@@ -329442,8 +331099,10 @@
       var pheight
 
       if (width === -1 && height === -1) {
-        w = [0]
-        h = [0]
+        w = SPR_DrawGeneric_w
+        h = SPR_DrawGeneric_h
+        w[0] = 0 // JS: R_GetSpriteParms leaves them without a sprite
+        h[0] = 0
 
         // assume we get sizes from image
         R_GetSpriteParms(w, h, null, frame, clgame.ds.pSprite)
@@ -329455,7 +331114,7 @@
       texnum = R_GetSpriteTexture(clgame.ds.pSprite, frame)
 
       if (prc) {
-        rc = new wrect_t()
+        rc = SPR_DrawGeneric_rc
         rc.copyFrom(prc)
 
         // Sigh! some stupid modmakers set wrong rectangles in hud.txt
@@ -329487,10 +331146,14 @@
       }
 
       // JS: the float pointers to x, y, width and height
-      px = [x]
-      py = [y]
-      pwidth = [width]
-      pheight = [height]
+      px = SPR_DrawGeneric_px
+      py = SPR_DrawGeneric_py
+      pwidth = SPR_DrawGeneric_pwidth
+      pheight = SPR_DrawGeneric_pheight
+      px[0] = x
+      py[0] = y
+      pwidth[0] = width
+      pheight[0] = height
 
       // pass scissor test if supposed
       if (!CL_Scissor(clgame.ds.scissor, px, py, pwidth, pheight, s1, t1, s2, t2)) {
@@ -329525,11 +331188,17 @@
     called each frame
     =============
     */
+    // JS: the locals of CL_DrawCenterPrint that are arrays, made once (it runs
+    // every frame): line is written before it is read, the others start at 0
+    var CL_DrawCenterPrint_line = new Uint8Array(MAX_LINELENGTH)
+    var CL_DrawCenterPrint_charHeight = [0]
+    var CL_DrawCenterPrint_charWidth = [0]
+
     function CL_DrawCenterPrint() {
       var font = Con_GetCurFont()
-      var line = new Uint8Array(MAX_LINELENGTH)
-      var charHeight = [0]
-      var charWidth = [0]
+      var line = CL_DrawCenterPrint_line
+      var charHeight = CL_DrawCenterPrint_charHeight
+      var charWidth = CL_DrawCenterPrint_charWidth
       var y
       var colorDefault
       var pText
@@ -329555,6 +331224,8 @@
       colorDefault = g_color_table[7]
       pText = clgame.centerPrint.message
       p = 0 // JS: the position of C's pText in the message
+      charHeight[0] = 0 // JS: 0, as when they were made at each call
+      charWidth[0] = 0
 
       CL_DrawCharacterLen(font, 0, null, charHeight)
       CL_SetFontRendermode(font)
@@ -330170,6 +331841,11 @@
     // still holds the entity of that object (from cl_packet_oldest on), up to
     // one object a slot, as C. So every state that the C code reads is the
     // one that C reads, and there are as many objects as the frames need.
+    // When the frames need fewer (on cs_italy a spectator sees 36 entities a
+    // frame, a player 11 to 14: 2,304 objects, then under 1,000), the objects
+    // that no frame holds, past CL_PACKET_STATES of them, leave the buffer
+    // one by one, and are freed once the slots of their old entities are
+    // written again.
     var CL_PACKET_STATES = 256 // the objects of a new buffer (more than 63:
     // MSG_ReadDeltaEntity reads up to 63 entities back as a baseline)
     var cl_packet_states = [] // the objects, in the order they are taken
@@ -330211,6 +331887,19 @@
         state = new entity_state_t()
         cl_packet_states.splice(cl_packet_next, 0, state)
         size = size + 1
+      } else if (
+        size > CL_PACKET_STATES &&
+        cl_packet_oldest - (cls.next_client_entities - size) > CL_PACKET_STATES
+      ) {
+        // more than CL_PACKET_STATES objects from cl_packet_next on were taken
+        // for entities that no frame holds: one object less. The next one was
+        // taken for the entity after it, and no frame holds it either.
+        cl_packet_states.splice(cl_packet_next, 1)
+        size = size - 1
+        if (cl_packet_next === size) {
+          cl_packet_next = 0
+        }
+        state = cl_packet_states[cl_packet_next]
       }
       cls.packet_entities[cls.next_client_entities % cls.num_client_entities] = state
       cl_packet_next = (cl_packet_next + 1) % size
@@ -330553,7 +332242,8 @@
       }
 
       size = [0]
-      buf = FS_LoadFile(szSpriteName, size, false)
+      // JS: the file is dropped below (see FS_WebLoadFileShort)
+      buf = FS_WebLoadFileShort(szSpriteName, size, false)
       if (buf === null) {
         return false
       }
@@ -330948,11 +332638,23 @@
 
     =============
     */
+    // JS: the one element arrays of CL_FillRGBA, made once (the crosshair is
+    // filled with it every frame)
+    var CL_FillRGBA_x = [0]
+    var CL_FillRGBA_y = [0]
+    var CL_FillRGBA_w = [0]
+    var CL_FillRGBA_h = [0]
+
     function CL_FillRGBA(x, y, w, h, r, g, b, a) {
-      var x_ = [x]
-      var y_ = [y]
-      var w_ = [w]
-      var h_ = [h]
+      var x_ = CL_FillRGBA_x
+      var y_ = CL_FillRGBA_y
+      var w_ = CL_FillRGBA_w
+      var h_ = CL_FillRGBA_h
+
+      x_[0] = x
+      y_[0] = y
+      w_[0] = w
+      h_[0] = h
 
       r = bound(0, r, 255)
       g = bound(0, g, 255)
@@ -335530,16 +337232,24 @@
     CL_SetIdealPitch
     ===============
     */
+    // JS: the locals of CL_SetIdealPitch that are arrays, made once (it runs
+    // every frame; each element is written before it is read)
+    var CL_SetIdealPitch_sinval = [0]
+    var CL_SetIdealPitch_cosval = [0]
+    var CL_SetIdealPitch_z = Q_array(MAX_FORWARD, 0)
+    var CL_SetIdealPitch_top = [0, 0, 0]
+    var CL_SetIdealPitch_bottom = [0, 0, 0]
+
     function CL_SetIdealPitch() {
       var angleval
-      var sinval = [0]
-      var cosval = [0]
+      var sinval = CL_SetIdealPitch_sinval
+      var cosval = CL_SetIdealPitch_cosval
       var i
       var dir
       var steps
-      var z = Q_array(MAX_FORWARD, 0)
-      var top = [0, 0, 0]
-      var bottom = [0, 0, 0]
+      var z = CL_SetIdealPitch_z
+      var top = CL_SetIdealPitch_top
+      var bottom = CL_SetIdealPitch_bottom
 
       if (cl.local.onground === -1) {
         return
@@ -335765,8 +337475,13 @@
       }
     }
 
+    // JS: the names "player %i" of CL_CopyEntityToPhysEnt, each made at its
+    // first use and kept (the same strings; the players are copied every frame)
+    var CL_CopyEntityToPhysEnt_names = []
+
     function CL_CopyEntityToPhysEnt(pe, state, visent) {
       var mod = CL_ModelHandle(state.modelindex)
+      var pename
 
       pe.player = 0
 
@@ -335777,7 +337492,12 @@
       // JS: 32 is sizeof( pe->name )
       if (pe.player) {
         // client or bot
-        pe.name = Q_snprintf(32, "player %i", pe.player - 1)
+        pename = CL_CopyEntityToPhysEnt_names[pe.player - 1]
+        if (pename === undefined) {
+          pename = Q_snprintf(32, "player %i", pe.player - 1)
+          CL_CopyEntityToPhysEnt_names[pe.player - 1] = pename
+        }
+        pe.name = pename
       } else if (mod !== null) {
         // otherwise copy the modelname
         pe.name = Q_strncpy(mod.name, 32)
@@ -335819,8 +337539,9 @@
       pe.frame = state.frame
       pe.sequence = state.sequence
 
-      Q_copyarray(pe.controller, state.controller)
-      Q_copyarray(pe.blending, state.blending)
+      // JS: Q_copynumbers is Q_copyarray for Arrays of numbers (speed)
+      Q_copynumbers(pe.controller, state.controller)
+      Q_copynumbers(pe.blending, state.blending)
 
       pe.movetype = state.movetype
       pe.takedamage = pe.player ? DAMAGE_YES : DAMAGE_NO
@@ -350102,8 +351823,9 @@
               format.ext
             )
 
-            // JS: the size of the file is the length of its data
-            f = FS_LoadFile(path, [0], false)
+            // JS: the size of the file is the length of its data; the parser
+            // keeps no file (see FS_WebLoadFileShort)
+            f = FS_WebLoadFileShort(path, [0], false)
             if (f && f.length > 0) {
               success = format.loadfunc(path, f, f.length)
               iff_buffer = null // JS: Mem_Free( f ), the WAV parser keeps no file
@@ -350115,7 +351837,7 @@
             }
 
             path = Q_snprintf(MAX_STRING, "%s.%s", loadname, format.ext)
-            f = FS_LoadFile(path, [0], false)
+            f = FS_WebLoadFileShort(path, [0], false) // JS: see above
             if (f && f.length > 0) {
               success = format.loadfunc(path, f, f.length)
               iff_buffer = null // JS: Mem_Free( f ), the WAV parser keeps no file
@@ -358859,6 +360581,21 @@
       return g_fsapi.LoadFile(path, filesizeptr, gamedironly)
     }
 
+    // JS only: FS_LoadFile for a file whose data the caller drops as soon as it
+    // has read it (a sound, a sprite, a picture): the array that the filesystem
+    // gets from Mem_Malloc for its data is made by Mem_WebShortArray (zone.js).
+    function FS_WebLoadFileShort(path, filesizeptr, gamedironly) {
+      var data
+
+      mem_webshort = true
+      try {
+        data = FS_LoadFile(path, filesizeptr, gamedironly)
+      } finally {
+        mem_webshort = false
+      }
+      return data
+    }
+
     function FS_LoadDirectFile(path, filesizeptr) {
       return g_fsapi.LoadDirectFile(path, filesizeptr)
     }
@@ -363598,7 +365335,8 @@
       var f
 
       path = Q_snprintf(MAX_STRING, "%s%s.%s", name, suffix, fmt.ext)
-      f = FS_LoadFile(path, filesize, false)
+      // JS: the loaders keep no file (see FS_WebLoadFileShort)
+      f = FS_WebLoadFileShort(path, filesize, false)
 
       Image_IncrementLookupTime()
 
@@ -365907,7 +367645,8 @@
       rows = targa_header.height
 
       image.size = image.width * image.height * 4
-      targa_rgba = image.rgba = new Uint8Array(image.size)
+      // JS: see Mem_WebShortArray (zone.js)
+      targa_rgba = image.rgba = Mem_WebShortArray(image.size)
 
       // if bit 5 of attributes isn't set, the image has been stored from bottom to top
       if (!Image_CheckFlag(IL_DONTFLIP_TGA) && targa_header.attributes & 0x20) {
@@ -367615,7 +369354,8 @@
       }
 
       // reallocate image buffer
-      image.rgba = new Uint8Array(image.size)
+      // JS: see Mem_WebShortArray (zone.js)
+      image.rgba = Mem_WebShortArray(image.size)
       if (!expand_to_rgba) {
         image.rgba.set(inbuf.subarray(0, image.size))
       } else if (!Image_Copy8bitRGBA(inbuf, image.rgba, mipsize)) {
@@ -368257,7 +369997,8 @@
       if (truecolor) {
         // spr32 support
         image.size = image.width * image.height * 4
-        image.rgba = new Uint8Array(image.size)
+        // JS: see Mem_WebShortArray (zone.js)
+        image.rgba = Mem_WebShortArray(image.size)
         image.rgba.set(fin.subarray(0, image.size))
         image.flags = SetBits(image.flags, IMAGE_HAS_COLOR) // Color. True Color!
         return true
@@ -378192,6 +379933,10 @@
     */
     // JS: numhitboxes is a one element array. Returns studio_hull, the Array of
     // the hulls (C's pointer to its first element), or null.
+    // JS: angles2, C's local vec3_t, is made once: SV_StudioSetupBones only
+    // reads it, and nothing it calls traces
+    var Mod_HullForStudio_angles2 = [0, 0, 0]
+
     function Mod_HullForStudio(
       model,
       frame,
@@ -378247,7 +379992,9 @@
         return null // probably not a studiomodel
       }
 
-      angles2 = Vec3(angles)
+      // JS: angles2 is made once (see Mod_HullForStudio_angles2)
+      angles2 = Mod_HullForStudio_angles2
+      VectorCopy(angles, angles2)
 
       if (!FBitSet(host.features, ENGINE_COMPENSATE_QUAKE_BUG)) {
         angles2[PITCH] = -angles2[PITCH] // stupid quake bug
@@ -380699,7 +382446,13 @@
       tempname = Q_strncpy(mod.name, MAX_QPATH)
       tempname = COM_FixSlashes(tempname)
 
-      buf = FS_LoadFile(tempname, length, false)
+      // JS: a sprite keeps no file once its frames are uploaded (see
+      // FS_WebLoadFileShort)
+      if (!Q_stricmp(COM_FileExtension(tempname), "spr")) {
+        buf = FS_WebLoadFileShort(tempname, length, false)
+      } else {
+        buf = FS_LoadFile(tempname, length, false)
+      }
 
       if (!buf || length[0] < 4 /* sizeof( uint ) */) {
         mod.clear()
@@ -381344,18 +383097,29 @@
     */
     // JS: node is an mnode_t (or an mleaf_t, told apart by contents); returns the
     // msurface_t or null. The goto loc0 is the for loop.
+    // JS: mid, C's vec3_t on the stack, is the vector of this call's depth of
+    // recursion in PM_RecursiveSurfCheck_mid (it is the p1 or p2 of the deeper
+    // calls, so each depth has its own), made once, as PM_RecursiveHullCheck's
+    // (less garbage); PM_RecursiveSurfCheck_depth is the depth of the call that
+    // runs. delta is made once: nothing between its write and its read
+    // recurses.
+    var PM_RecursiveSurfCheck_mid = [] // vec3_t per depth
+    var PM_RecursiveSurfCheck_depth = 0
+    var PM_RecursiveSurfCheck_delta = [0, 0, 0]
+
     function PM_RecursiveSurfCheck(mod, node, p1, p2) {
       var t1
       var t2
       var side
       var frac
-      var mid = [0, 0, 0]
+      var mid
+      var depth
       var surf
       var numsurfaces
       var firstsurface
       var info
       var fb
-      var delta = [0, 0, 0]
+      var delta = PM_RecursiveSurfCheck_delta
       var contents
       var i
       var j
@@ -381386,10 +383150,19 @@
       frac = t1 / (t1 - t2)
       frac = bound(0.0, frac, 1.0)
 
+      // JS: this call's mid (see above)
+      depth = PM_RecursiveSurfCheck_depth
+      if (depth === PM_RecursiveSurfCheck_mid.length) {
+        PM_RecursiveSurfCheck_mid.push([0, 0, 0])
+      }
+      mid = PM_RecursiveSurfCheck_mid[depth]
+      PM_RecursiveSurfCheck_depth = depth + 1
+
       VectorLerp(p1, frac, p2, mid)
 
       surf = PM_RecursiveSurfCheck(mod, node_child(node, side, mod), p1, mid)
       if (surf !== null) {
+        PM_RecursiveSurfCheck_depth = depth
         return surf
       }
 
@@ -381425,13 +383198,16 @@
         // hit the surface
         contents = PM_SampleMiptex(surf, mid)
 
+        PM_RecursiveSurfCheck_depth = depth
         if (contents !== CONTENTS_EMPTY) {
           return surf
         }
         return null // through the fence
       }
 
-      return PM_RecursiveSurfCheck(mod, node_child(node, side ^ 1, mod), mid, p2)
+      surf = PM_RecursiveSurfCheck(mod, node_child(node, side ^ 1, mod), mid, p2)
+      PM_RecursiveSurfCheck_depth = depth
+      return surf
     }
 
     /*
@@ -381442,6 +383218,13 @@
     assume physentity is valid
     ==================
     */
+    // JS: the locals of PM_TraceSurface that are arrays, made once: each is
+    // written before it is read, and nothing it calls traces a surface
+    var PM_TraceSurface_offset = [0, 0, 0]
+    var PM_TraceSurface_start_l = [0, 0, 0]
+    var PM_TraceSurface_end_l = [0, 0, 0]
+    var PM_TraceSurface_matrix = matrix4x4()
+
     function PM_TraceSurface(pe, start, end) {
       var bmodel = pe.model
 
@@ -381450,18 +383233,18 @@
       }
 
       var hull = pe.model.hulls[0]
-      var offset = [0, 0, 0]
+      var offset = PM_TraceSurface_offset
       VectorSubtract(hull.clip_mins, vec3_origin, offset)
       VectorAdd(offset, pe.origin, offset)
 
-      var start_l = [0, 0, 0]
-      var end_l = [0, 0, 0]
+      var start_l = PM_TraceSurface_start_l
+      var end_l = PM_TraceSurface_end_l
       VectorSubtract(start, offset, start_l)
       VectorSubtract(end, offset, end_l)
 
       // rotate start and end into the models frame of reference
       if (!VectorIsNull(pe.angles)) {
-        var matrix = matrix4x4()
+        var matrix = PM_TraceSurface_matrix
         Matrix4x4_CreateFromEntity(matrix, pe.angles, offset, 1.0)
         Matrix4x4_VectorITransform(matrix, start, start_l)
         Matrix4x4_VectorITransform(matrix, end, end_l)
@@ -381863,8 +383646,12 @@
     */
     // JS: numhitboxes is a one element array; returns the Array of hull_t of
     // Mod_HullForStudio (or null)
+    // JS: size is made once: it is written before it is read, and
+    // Mod_HullForStudio copies what it keeps; nothing it calls traces
+    var PM_HullForStudio_size = [0, 0, 0]
+
     function PM_HullForStudio(pe, pmove, numhitboxes) {
-      var size = [0, 0, 0]
+      var size = PM_HullForStudio_size
       VectorSubtract(
         host.player_maxs[pmove.usehull],
         host.player_mins[pmove.usehull],
@@ -381900,10 +383687,77 @@
     // deeper calls, so each depth has its own). PM_RecursiveHullCheck_depth is
     // the depth of the call that runs; a Host_Error in a deeper call leaves it
     // higher than 0, which only makes the next traces use later vectors.
-    var PM_RecursiveHullCheck_mid = [] // vec3_t per depth
+    // JS: the recursion runs on Float64Arrays of 4 numbers, a point and its
+    // fraction (p1 and p1f, p2 and p2f, mid and midf), in PM_WebRecursiveHullCheck:
+    // PM_RecursiveHullCheck copies p1, p2, p1f and p2f into
+    // PM_RecursiveHullCheck_p1 and _p2, and each mid is a Float64Array too. An
+    // Array of the port boxes each number written into it, and a fraction passed
+    // to the next call is boxed too: about 4 MB a second of garbage with 9 bots.
+    // The recursion reads only these Float64Arrays (PM_WebPlaneDiff,
+    // PM_WebHullPointContents), so V8 reads them without boxing. The numbers and
+    // the operations are those of C, in the same order.
+    var PM_RecursiveHullCheck_mid = [] // vec3_t and its fraction per depth
     var PM_RecursiveHullCheck_depth = 0
+    var PM_RecursiveHullCheck_p1 = new Float64Array(4)
+    var PM_RecursiveHullCheck_p2 = new Float64Array(4)
 
     function PM_RecursiveHullCheck(hull, num, p1f, p2f, p1, p2, trace) {
+      var start = PM_RecursiveHullCheck_p1
+      var stop = PM_RecursiveHullCheck_p2
+
+      start[0] = p1[0]
+      start[1] = p1[1]
+      start[2] = p1[2]
+      start[3] = p1f
+      stop[0] = p2[0]
+      stop[1] = p2[1]
+      stop[2] = p2[2]
+      stop[3] = p2f
+
+      return PM_WebRecursiveHullCheck(hull, num, start, stop, trace)
+    }
+
+    // JS: C's PlaneDiff macro for the Float64Arrays of PM_WebRecursiveHullCheck,
+    // which no other code gives it (V8 would box what it reads): the same
+    // operations in the same order
+    function PM_WebPlaneDiff(point, plane) {
+      if (plane.type < 3) {
+        return point[plane.type] - plane.dist
+      }
+      return (
+        point[0] * plane.normal[0] +
+        point[1] * plane.normal[1] +
+        point[2] * plane.normal[2] -
+        plane.dist
+      )
+    }
+
+    // JS: PM_HullPointContents for the mid of PM_WebRecursiveHullCheck
+    function PM_WebHullPointContents(hull, num, p) {
+      var plane
+
+      if (!hull || !hull.planes) {
+        // fantom bmodels?
+        return CONTENTS_NONE
+      }
+
+      if (world.version === QBSP2_VERSION) {
+        while (num >= 0) {
+          plane = hull.planes[hull.clipnodes32[num].planenum]
+          num = hull.clipnodes32[num].children[PM_WebPlaneDiff(p, plane) < 0 ? 1 : 0]
+        }
+      } else {
+        while (num >= 0) {
+          plane = hull.planes[hull.clipnodes16[num].planenum]
+          num = hull.clipnodes16[num].children[PM_WebPlaneDiff(p, plane) < 0 ? 1 : 0]
+        }
+      }
+      return num
+    }
+
+    // JS: the body of C's PM_RecursiveHullCheck (see there); p1[3] is p1f and
+    // p2[3] is p2f
+    function PM_WebRecursiveHullCheck(hull, num, p1, p2, trace) {
       var children0 // JS: children[0]
       var children1 // JS: children[1]
       var node
@@ -381955,8 +383809,8 @@
         children1 = node.children[1]
         plane = hull.planes[node.planenum]
 
-        t1 = PlaneDiff(p1, plane)
-        t2 = PlaneDiff(p2, plane)
+        t1 = PM_WebPlaneDiff(p1, plane)
+        t2 = PM_WebPlaneDiff(p2, plane)
 
         if (t1 >= 0.0 && t2 >= 0.0) {
           num = children0
@@ -381974,7 +383828,7 @@
       // JS: this call's mid (see above)
       depth = PM_RecursiveHullCheck_depth
       if (depth === PM_RecursiveHullCheck_mid.length) {
-        PM_RecursiveHullCheck_mid.push([0, 0, 0])
+        PM_RecursiveHullCheck_mid.push(new Float64Array(4))
       }
       mid = PM_RecursiveHullCheck_mid[depth]
       PM_RecursiveHullCheck_depth = depth + 1
@@ -381998,20 +383852,16 @@
         frac = 1.0
       }
 
-      midf = p1f + (p2f - p1f) * frac
-      VectorLerp(p1, frac, p2, mid)
+      midf = p1[3] + (p2[3] - p1[3]) * frac
+      // JS: VectorLerp( p1, frac, p2, mid ), and midf with it
+      mid[0] = p1[0] + frac * (p2[0] - p1[0])
+      mid[1] = p1[1] + frac * (p2[1] - p1[1])
+      mid[2] = p1[2] + frac * (p2[2] - p1[2])
+      mid[3] = midf
 
       // move up to the node
       if (
-        !PM_RecursiveHullCheck(
-          hull,
-          side ? children1 : children0,
-          p1f,
-          midf,
-          p1,
-          mid,
-          trace
-        )
+        !PM_WebRecursiveHullCheck(hull, side ? children1 : children0, p1, mid, trace)
       ) {
         PM_RecursiveHullCheck_depth = depth
         return false
@@ -382019,15 +383869,13 @@
 
       // this recursion can not be optimized because mid would need to be duplicated on a stack
       if (
-        PM_HullPointContents(hull, side ? children0 : children1, mid) !==
+        PM_WebHullPointContents(hull, side ? children0 : children1, mid) !==
         CONTENTS_SOLID
       ) {
         // go past the node
-        result = PM_RecursiveHullCheck(
+        result = PM_WebRecursiveHullCheck(
           hull,
           side ? children0 : children1,
-          midf,
-          p2f,
           mid,
           p2,
           trace
@@ -382053,30 +383901,42 @@
       }
 
       while (
-        PM_HullPointContents(hull, hull.firstclipnode, mid) === CONTENTS_SOLID
+        PM_WebHullPointContents(hull, hull.firstclipnode, mid) === CONTENTS_SOLID
       ) {
         // shouldn't really happen, but does occasionally
         frac = frac - 0.1
 
         if (IS_NAN(frac) || frac < 0.0) {
           trace.fraction = midf
-          VectorCopy(mid, trace.endpos)
+          // JS: VectorCopy( mid, trace->endpos )
+          trace.endpos[0] = mid[0]
+          trace.endpos[1] = mid[1]
+          trace.endpos[2] = mid[2]
           Con_Reportf(S_WARN + "trace backed up past 0.0\n")
           return false
         }
 
-        midf = p1f + (p2f - p1f) * frac
-        VectorLerp(p1, frac, p2, mid)
+        midf = p1[3] + (p2[3] - p1[3]) * frac
+        // JS: VectorLerp( p1, frac, p2, mid )
+        mid[0] = p1[0] + frac * (p2[0] - p1[0])
+        mid[1] = p1[1] + frac * (p2[1] - p1[1])
+        mid[2] = p1[2] + frac * (p2[2] - p1[2])
       }
 
       trace.fraction = midf
-      VectorCopy(mid, trace.endpos)
+      // JS: VectorCopy( mid, trace->endpos )
+      trace.endpos[0] = mid[0]
+      trace.endpos[1] = mid[1]
+      trace.endpos[2] = mid[2]
 
       return false
     }
 
     // JS: the locals of PM_PlayerTraceExt that are vectors or structs, made once
-    // for each depth of its calls (see there)
+    // for each depth of its calls (see there). The vector operations that write
+    // start_l, end_l and trace_bbox.endpos are written out in it: a shared
+    // function such as VectorSubtract writes the arrays of all the port, and V8
+    // makes a new number object for each number it writes there.
     function PM_PlayerTraceExt_locals_t() {
       this.matrix = matrix4x4()
       this.offset = [0, 0, 0]
@@ -382088,6 +383948,8 @@
       this.trace_bbox = new pmtrace_t()
       this.trace_hitbox = new pmtrace_t()
       this.dist = [0]
+      this.temp = [0, 0, 0]
+      this.trace_total = new pmtrace_t()
     }
 
     // JS: PM_PlayerTraceExt_locals_t per depth of calls (a pmFilter or a custom
@@ -382097,8 +383959,10 @@
     var PM_PlayerTraceExt_locals = []
     var PM_PlayerTraceExt_depth = 0
 
-    // JS: returns a new pmtrace_t (C returns it by value); ents is an Array of
-    // physent_t; pmFilter is a JS function or null
+    // JS: C returns the pmtrace_t by value: the result is copied into out, a
+    // pmtrace_t of the caller (JS only), or into a new pmtrace_t when out is
+    // not given, and returned. ents is an Array of physent_t; pmFilter is a JS
+    // function or null.
     function PM_PlayerTraceExt(
       pmove,
       start,
@@ -382107,9 +383971,10 @@
       numents,
       ents,
       ignore_pe,
-      pmFilter
+      pmFilter,
+      out
     ) {
-      var trace_total = new pmtrace_t()
+      var trace_total
       // JS: the locals of the loop body are made once per depth of calls (for
       // speed: 170 calls a frame with 9 bots on de_aztec, most of them for the
       // rain), not on each call; every path writes them before reading them, as
@@ -382133,6 +383998,8 @@
       var last_hitgroup
       var temp
       var dist // JS: &trace_bbox.plane.dist
+      var frac // JS only
+      var endpos // JS only
       var i
       var j
 
@@ -382150,8 +384017,10 @@
       trace_bbox = locals.trace_bbox
       trace_hitbox = locals.trace_hitbox
       dist = locals.dist
+      trace_total = locals.trace_total // JS: C's local, set to zero below
       PM_PlayerTraceExt_depth = depth + 1
 
+      trace_total.clear()
       VectorCopy(end, trace_total.endpos)
       trace_total.fraction = 1.0
       trace_total.ent = -1
@@ -382282,8 +384151,14 @@
             }
           }
         } else {
-          VectorSubtract(start, offset, start_l)
-          VectorSubtract(end, offset, end_l)
+          // JS: VectorSubtract( start, offset, start_l ) and VectorSubtract( end,
+          // offset, end_l ), written out (see PM_PlayerTraceExt_locals_t)
+          start_l[0] = start[0] - offset[0]
+          start_l[1] = start[1] - offset[1]
+          start_l[2] = start[2] - offset[2]
+          end_l[0] = end[0] - offset[0]
+          end_l[1] = end[1] - offset[1]
+          end_l[2] = end[2] - offset[2]
         }
 
         PM_InitPMTrace(trace_bbox, end)
@@ -382353,10 +384228,17 @@
         }
 
         if (!trace_bbox.startsolid) {
-          VectorLerp(start, trace_bbox.fraction, end, trace_bbox.endpos)
+          // JS: VectorLerp( start, trace_bbox.fraction, end, trace_bbox.endpos ),
+          // written out (see PM_PlayerTraceExt_locals_t)
+          frac = trace_bbox.fraction
+          endpos = trace_bbox.endpos
+          endpos[0] = start[0] + frac * (end[0] - start[0])
+          endpos[1] = start[1] + frac * (end[1] - start[1])
+          endpos[2] = start[2] + frac * (end[2] - start[2])
 
           if (rotated) {
-            temp = Vec3(trace_bbox.plane.normal)
+            temp = locals.temp
+            VectorCopy(trace_bbox.plane.normal, temp)
             Matrix4x4_TransformPositivePlane(
               matrix,
               temp,
@@ -382381,8 +384263,16 @@
 
       PM_PlayerTraceExt_depth = depth
 
-      return trace_total
+      if (!out) {
+        out = new pmtrace_t()
+      }
+      out.copyFrom(trace_total)
+      return out
     }
+
+    // JS: C's local pmtrace_t trace of PM_TestPlayerPosition, made once: it is
+    // filled at the end of PM_PlayerTraceExt and copied at once
+    var PM_TestPlayerPosition_trace = new pmtrace_t()
 
     // JS: ptrace is a pmtrace_t to fill, or null; pmFilter a JS function or null
     function PM_TestPlayerPosition(pmove, pos, ptrace, pmFilter) {
@@ -382394,7 +384284,8 @@
         pmove.numphysent,
         pmove.physents,
         -1,
-        pmFilter
+        pmFilter,
+        PM_TestPlayerPosition_trace
       )
       var i
       var j
@@ -382686,33 +384577,33 @@
       var old_usehull = pmove.usehull
       pmove.usehull = usehull
 
+      // JS: PM_PlayerTraceExt copies its result into tr (its out) when it ends,
+      // as C's assignment
       switch (flags) {
         case PM_TRACELINE_PHYSENTSONLY:
-          PM_TraceLine_tr.copyFrom(
-            PM_PlayerTraceExt(
-              pmove,
-              start,
-              end,
-              0,
-              pmove.numphysent,
-              pmove.physents,
-              ignore_pe,
-              null
-            )
+          PM_PlayerTraceExt(
+            pmove,
+            start,
+            end,
+            0,
+            pmove.numphysent,
+            pmove.physents,
+            ignore_pe,
+            null,
+            PM_TraceLine_tr
           )
           break
         case PM_TRACELINE_ANYVISIBLE:
-          PM_TraceLine_tr.copyFrom(
-            PM_PlayerTraceExt(
-              pmove,
-              start,
-              end,
-              0,
-              pmove.numvisent,
-              pmove.visents,
-              ignore_pe,
-              null
-            )
+          PM_PlayerTraceExt(
+            pmove,
+            start,
+            end,
+            0,
+            pmove.numvisent,
+            pmove.visents,
+            ignore_pe,
+            null,
+            PM_TraceLine_tr
           )
           break
       }
@@ -382729,33 +384620,33 @@
       var old_usehull = pmove.usehull
       pmove.usehull = usehull
 
+      // JS: PM_PlayerTraceExt copies its result into tr (its out) when it ends,
+      // as C's assignment
       switch (flags) {
         case PM_TRACELINE_PHYSENTSONLY:
-          PM_TraceLineEx_tr.copyFrom(
-            PM_PlayerTraceExt(
-              pmove,
-              start,
-              end,
-              0,
-              pmove.numphysent,
-              pmove.physents,
-              -1,
-              pmFilter
-            )
+          PM_PlayerTraceExt(
+            pmove,
+            start,
+            end,
+            0,
+            pmove.numphysent,
+            pmove.physents,
+            -1,
+            pmFilter,
+            PM_TraceLineEx_tr
           )
           break
         case PM_TRACELINE_ANYVISIBLE:
-          PM_TraceLineEx_tr.copyFrom(
-            PM_PlayerTraceExt(
-              pmove,
-              start,
-              end,
-              0,
-              pmove.numvisent,
-              pmove.visents,
-              -1,
-              pmFilter
-            )
+          PM_PlayerTraceExt(
+            pmove,
+            start,
+            end,
+            0,
+            pmove.numvisent,
+            pmove.visents,
+            -1,
+            pmFilter,
+            PM_TraceLineEx_tr
           )
           break
       }
@@ -384936,6 +386827,43 @@
       return poolchain.indexOf(mempool) + 1
     }
 
+    // JS only: a new zeroed array of size bytes for data that lives a short
+    // while: the pixels of the models, sprites, WAD textures and TGA pictures
+    // (image.rgba of Image_AddIndexedImageToPack, Image_LoadSPR and
+    // Image_LoadTGA, from the load of the image to its upload and
+    // FS_FreeImage), and the files of FS_WebLoadFileShort. A buffer of
+    // MEM_WEB_RANGE bytes or less is a range of a shared block of MEM_WEB_BLOCK
+    // bytes, after the ranges given before it (a new block when it does not
+    // fit): a range is never given twice, so it is new and zeroed, as a new
+    // buffer. Chrome keeps the memory of a freed buffer of 960 KB or less for
+    // later buffers of its size, and frees a block of 2 MB as soon as it is
+    // collected: the images and files of a map load left about 55 MB of such
+    // memory in the tab while the game played. A block lives as long as any of
+    // its ranges: nothing that lives long may take one (the BMP, PNG and WAD
+    // loaders, which load the player's logo that a customization keeps, use
+    // arrays of their own). The byteOffset of such an array may not be 0 (it is
+    // a multiple of 16).
+    var MEM_WEB_BLOCK = 2097152
+    var MEM_WEB_RANGE = 983040
+    var mem_webblock = null
+    var mem_webused = 0
+    var mem_webshort = false // JS only: see FS_WebLoadFileShort
+
+    function Mem_WebShortArray(size) {
+      var ofs
+
+      if (size > MEM_WEB_RANGE) {
+        return new Uint8Array(size)
+      }
+      if (mem_webblock === null || mem_webused + size > MEM_WEB_BLOCK) {
+        mem_webblock = new ArrayBuffer(MEM_WEB_BLOCK)
+        mem_webused = 0
+      }
+      ofs = mem_webused
+      mem_webused = (ofs + size + 15) & ~15
+      return new Uint8Array(mem_webblock, ofs, size)
+    }
+
     // JS: returns a zeroed Uint8Array of size bytes (clear is always true), or
     // null when size is 0.
     function _Mem_Alloc(poolptr, size, clear, filename, fileline) {
@@ -384961,7 +386889,8 @@
         return null
       }
 
-      mem = new Uint8Array(size)
+      // JS only: see FS_WebLoadFileShort
+      mem = mem_webshort ? Mem_WebShortArray(size) : new Uint8Array(size)
       pool.totalsize = pool.totalsize + size
       pool.realsize = pool.realsize + size
 
@@ -385326,6 +387255,13 @@
     // FS_Search with "*" also in the folders (each folder is listed with
     // FS_Search):
     var HOST_WEB_PREFETCH = [
+      // files of the start that the first map load reads again (Delta_Init,
+      // CL_ParseServerData, the sentences and the texture types of ReGameDLL):
+      // they left the cache with the other files of the start (Host_WebPrefetch)
+      "delta.lst",
+      "user.scr",
+      "sound/sentences.txt",
+      "sound/materials.txt",
       // ClientPrecache (ReGameDLL's client.cpp): the models of the players
       // (sPlayerModelFiles)
       "models/player.mdl",
@@ -385499,11 +387435,25 @@
         return
       }
 
-      if (!host_web_prefetch_patterns) {
-        host_web_prefetch_patterns = HOST_WEB_PREFETCH.slice(0)
-      }
-
       try {
+        if (!host_web_prefetch_patterns) {
+          // the start ends with the first frame, where the menu loads its
+          // pictures and its texts (UI_UpdateMenu)
+          if (host.framecount === 0) {
+            return
+          }
+          // The files that the start read (the pictures and the texts of the
+          // menu, the config files) are kept in other forms. Before the
+          // prefetch, they leave the cache, as when the game plays (no map
+          // was loaded: nothing is queued again), so that the buffer that
+          // holds them is given back, and a g_fsapi.WebPrefetchAgain after a
+          // map load does not inflate them again: the files read are listed
+          // from here.
+          g_fsapi.WebRelease(false)
+          g_fsapi.WebPrefetchAgain()
+          host_web_prefetch_patterns = HOST_WEB_PREFETCH.slice(0)
+        }
+
         while (elapsed < HOST_WEB_PREFETCH_MS) {
           if (host_web_prefetch_names.length) {
             // the file that the engine opens (the first of the search path)
@@ -396096,8 +398046,13 @@
 
     ==================
     */
+    // JS: the zero structs nullcd and nullwd of SV_WriteClientdataToMessage
+    // (C's locals, set to zero), made once: they are only read
+    var SV_WriteClientdataToMessage_nullcd = new clientdata_t()
+    var SV_WriteClientdataToMessage_nullwd = new weapon_data_t()
+
     function SV_WriteClientdataToMessage(cl, msg) {
-      var nullcd = new clientdata_t()
+      var nullcd = SV_WriteClientdataToMessage_nullcd
       var from_cd
       var to_cd
       var nullwd
@@ -396166,7 +398121,7 @@
         FBitSet(cl.flags, FCL_LOCAL_WEAPONS) &&
         svgame.dllFuncs.pfnGetWeaponData(clent, frame.weapondata)
       ) {
-        nullwd = new weapon_data_t()
+        nullwd = SV_WriteClientdataToMessage_nullwd
 
         for (var i = 0; i < MAX_LOCAL_WEAPONS; i++) {
           if (cl.delta_sequence === -1) {
@@ -399293,6 +401248,11 @@
       }
     }
 
+    // JS: the trace_t of pfnTraceLine, pfnTraceHull and pfnTraceMonsterHull
+    // (C's local), made once: each fills it (SV_Move's out) and reads it
+    // before anything else traces
+    var pfnTrace_trace = new trace_t()
+
     /*
     =================
     pfnTraceLine
@@ -399309,7 +401269,8 @@
         v2,
         fNoMonsters,
         pentToSkip,
-        false
+        false,
+        pfnTrace_trace
       )
       if (!SV_IsValidEdict(trace.ent)) {
         trace.ent = svgame.edicts[0]
@@ -399354,7 +401315,8 @@
         v2,
         fNoMonsters,
         pentToSkip,
-        false
+        false,
+        pfnTrace_trace
       )
       SV_ConvertTrace(ptr, trace)
     }
@@ -399381,7 +401343,8 @@
         v2,
         fNoMonsters,
         pentToSkip,
-        monsterClip
+        monsterClip,
+        pfnTrace_trace
       )
       SV_ConvertTrace(ptr, trace)
 
@@ -409358,13 +411321,18 @@
     collect solid entities
     ====================
     */
+    // JS: mins and maxs are made once: they are written before they are read
+    // for each edict, and nothing between recurses
+    var SV_AddLinksToPmove_mins = [0, 0, 0]
+    var SV_AddLinksToPmove_maxs = [0, 0, 0]
+
     function SV_AddLinksToPmove(node, pmove_mins, pmove_maxs) {
       var l
       var next
       var check
       var pl
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
+      var mins = SV_AddLinksToPmove_mins
+      var maxs = SV_AddLinksToPmove_maxs
       var pe
 
       pl = SV_EdictNum(svgame.pmove.player_index + 1)
@@ -409775,9 +411743,14 @@
       ent.v.flags = ClearBits(ent.v.flags, FL_BASEVELOCITY)
     }
 
+    // JS: absmin and absmax are made once: they are written before they are
+    // read, and nothing that reads them sets up a move
+    var SV_SetupPMove_absmin = [0, 0, 0]
+    var SV_SetupPMove_absmax = [0, 0, 0]
+
     function SV_SetupPMove(pmove, cl, ucmd, physinfo) {
-      var absmin = [0, 0, 0]
-      var absmax = [0, 0, 0]
+      var absmin = SV_SetupPMove_absmin
+      var absmax = SV_SetupPMove_absmax
       var clent = cl.edict
       var ground
       var i
@@ -410761,7 +412734,11 @@
     */
 
     // JS: mins and maxs, start and end of moveclip_t point to the vectors of
-    // the caller (C's float * members): they are the same arrays here.
+    // the caller (C's float * members): they are the same arrays here. The
+    // clips are made once and used again (see SV_Move), and two locals of C
+    // live with them: trace_endpos, the vector of SV_Move and SV_MoveNoEnts
+    // that end points to, and cliptrace, the trace_t of SV_ClipToEntity and
+    // SV_ClipToWorldBrush.
     function moveclip_t() {
       this.boxmins = [0, 0, 0] // enclose the test object along entire move
       this.boxmaxs = [0, 0, 0]
@@ -410776,6 +412753,8 @@
       this.type = 0 // move type
       this.ignoretrans = 0
       this.monsterclip = false
+      this.trace_endpos = [0, 0, 0] // JS only
+      this.cliptrace = new trace_t() // JS only
     }
 
     /*
@@ -410922,10 +412901,13 @@
     forcing to select BSP hull
     ==================
     */
+    // JS: size is made once: nothing between its write and its reads traces
+    var SV_HullForBsp_size = [0, 0, 0]
+
     function SV_HullForBsp(ent, mins, maxs, offset) {
       var hull
       var model
-      var size = [0, 0, 0]
+      var size = SV_HullForBsp_size
 
       if (svgame.physFuncs.SV_HullForBsp !== null) {
         hull = svgame.physFuncs.SV_HullForBsp(ent, mins, maxs, offset)
@@ -410995,10 +412977,14 @@
     testing object's origin to get a point to use with the returned hull.
     ================
     */
+    // JS: hullmins and hullmaxs are made once: SV_HullForBox reads them at once
+    var SV_HullForEntity_hullmins = [0, 0, 0]
+    var SV_HullForEntity_hullmaxs = [0, 0, 0]
+
     function SV_HullForEntity(ent, mins, maxs, offset) {
       var hull
-      var hullmins = [0, 0, 0]
-      var hullmaxs = [0, 0, 0]
+      var hullmins = SV_HullForEntity_hullmins
+      var hullmaxs = SV_HullForEntity_hullmaxs
 
       if (ent.v.solid === SOLID_BSP || ent.v.solid === SOLID_PORTAL) {
         if (ent.v.solid !== SOLID_PORTAL) {
@@ -411034,11 +413020,21 @@
     // JS: numhitboxes is a one element array. The result is a hull_t, or the
     // Array of hull_t that Mod_HullForStudio returns (C's pointer to the first
     // of numhitboxes hulls): SV_ClipMoveToEntity tells them apart.
+    // JS: the locals that are arrays are made once (SV_HullForStudioModel_*):
+    // each is written before it is read, and Mod_HullForStudio copies what it
+    // keeps; nothing it calls traces.
+    var SV_HullForStudioModel_size = [0, 0, 0]
+    var SV_HullForStudioModel_controller = [0, 0, 0, 0]
+    var SV_HullForStudioModel_blending = [0, 0]
+    var SV_HullForStudioModel_iBlend = [0]
+    var SV_HullForStudioModel_angles = [0, 0, 0]
+    var SV_HullForStudioModel_pitch = [0]
+
     function SV_HullForStudioModel(ent, mins, maxs, offset, numhitboxes) {
       var useComplexHull
       var scale = 0.5
       var hull = null
-      var size = [0, 0, 0]
+      var size = SV_HullForStudioModel_size
       var mod
 
       if ((mod = SV_ModelHandle(ent.v.modelindex)) === null) {
@@ -411074,17 +413070,19 @@
         if (FBitSet(ent.v.flags, FL_CLIENT | FL_FAKECLIENT)) {
           var pstudio
           var pseqdesc
-          var controller = [0, 0, 0, 0]
-          var blending = [0, 0]
-          var iBlend = [0]
+          var controller = SV_HullForStudioModel_controller
+          var blending = SV_HullForStudioModel_blending
+          var iBlend = SV_HullForStudioModel_iBlend
           var pitch
 
           pstudio = Mod_StudioExtradata(mod)
           pseqdesc = pstudio.seqdescs[ent.v.sequence]
-          var angles = VecClone(ent.v.angles)
+          var angles = SV_HullForStudioModel_angles
+          VectorCopy(ent.v.angles, angles)
 
           // JS: &angles[PITCH] is a one element array copied back
-          pitch = [angles[PITCH]]
+          pitch = SV_HullForStudioModel_pitch
+          pitch[0] = angles[PITCH]
           SV_StudioPlayerBlend(pseqdesc, iBlend, pitch)
           angles[PITCH] = pitch[0]
 
@@ -411442,9 +413440,10 @@
       svgame.dllFuncs.pfnSetAbsBox(ent)
 
       if (ent.v.movetype === MOVETYPE_FOLLOW && SV_IsValidEdict(ent.v.aiment)) {
-        // JS: C copies leafnums32, which holds the leafnums16 of the union too
-        Q_copyarray(ent.leafnums32, ent.v.aiment.leafnums32)
-        Q_copyarray(ent.leafnums16, ent.v.aiment.leafnums16)
+        // JS: C copies leafnums32, which holds the leafnums16 of the union too.
+        // Q_copynumbers is Q_copyarray for Arrays of numbers (speed).
+        Q_copynumbers(ent.leafnums32, ent.v.aiment.leafnums32)
+        Q_copynumbers(ent.leafnums16, ent.v.aiment.leafnums16)
         ent.num_leafs = ent.v.aiment.num_leafs
         ent.headnode = ent.v.aiment.headnode
       } else {
@@ -411649,26 +413648,65 @@
     eventually rotation) of the end points
     ==================
     */
+    // JS: the locals of SV_ClipMoveToEntity that are vectors or structs, made
+    // once for each depth of its calls (see there). The vector operations that
+    // write start_l, end_l and trace->endpos are written out in it: a shared
+    // function such as VectorSubtract writes the arrays of all the port, and V8
+    // makes a new number object for each number it writes there.
+    function SV_ClipMoveToEntity_locals_t() {
+      this.start_l = [0, 0, 0]
+      this.end_l = [0, 0, 0]
+      this.offset = [0, 0, 0]
+      this.hullcount = [0]
+      this.matrix = matrix4x4()
+      this.out_mins = [0, 0, 0]
+      this.out_maxs = [0, 0, 0]
+      this.trace_hitbox = new trace_t()
+      this.temp = [0, 0, 0]
+      this.dist = [0]
+    }
+
+    // JS: SV_ClipMoveToEntity_locals_t per depth of calls, and the depth of the
+    // call that runs; a Host_Error inside leaves it higher than 0, which only
+    // makes the next calls use later locals
+    var SV_ClipMoveToEntity_locals = []
+    var SV_ClipMoveToEntity_depth = 0
+
     // JS: trace is the caller's trace_t, filled in place. PM_RecursiveHullCheck
     // takes a pmtrace_t (C casts the trace_t): it only writes the fields that
     // both structs have (allsolid, startsolid, inopen, inwater, fraction,
     // endpos, plane.normal, plane.dist), so the trace_t object is given.
+    // JS: the locals that are vectors or structs are made once per depth of
+    // calls (for speed and less garbage: about 40 calls a frame with 9 bots),
+    // not on each call; every path writes them before reading them, as in C
+    // (the offset by SV_HullForStudioModel or SV_HullForEntity, the matrix by
+    // Matrix4x4_CreateFromEntity, trace_hitbox by PM_InitTrace).
     function SV_ClipMoveToEntity(ent, start, mins, maxs, end, trace) {
+      var depth = SV_ClipMoveToEntity_depth
+      var locals
       var hull
       var hulls = null
       var model
-      var start_l = [0, 0, 0]
-      var end_l = [0, 0, 0]
-      var offset = [0, 0, 0]
-      var hullcount = [0]
+      var start_l
+      var end_l
+      var offset
+      var hullcount
       var rotated
       var transform_bbox
-      var matrix = [
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-      ]
+      var matrix
+      var frac // JS only
+      var endpos // JS only
+
+      if (depth === SV_ClipMoveToEntity_locals.length) {
+        SV_ClipMoveToEntity_locals.push(new SV_ClipMoveToEntity_locals_t())
+      }
+      locals = SV_ClipMoveToEntity_locals[depth]
+      start_l = locals.start_l
+      end_l = locals.end_l
+      offset = locals.offset
+      hullcount = locals.hullcount
+      matrix = locals.matrix
+      SV_ClipMoveToEntity_depth = depth + 1
 
       PM_InitTrace(trace, end)
 
@@ -411712,8 +413750,8 @@
       }
 
       if (rotated) {
-        var out_mins = [0, 0, 0]
-        var out_maxs = [0, 0, 0]
+        var out_mins = locals.out_mins
+        var out_maxs = locals.out_maxs
 
         if (transform_bbox) {
           Matrix4x4_CreateFromEntity(matrix, ent.v.angles, ent.v.origin, 1.0)
@@ -411742,8 +413780,14 @@
           }
         }
       } else {
-        VectorSubtract(start, offset, start_l)
-        VectorSubtract(end, offset, end_l)
+        // JS: VectorSubtract( start, offset, start_l ) and VectorSubtract( end,
+        // offset, end_l ), written out (see SV_ClipMoveToEntity_locals_t)
+        start_l[0] = start[0] - offset[0]
+        start_l[1] = start[1] - offset[1]
+        start_l[2] = start[2] - offset[2]
+        end_l[0] = end[0] - offset[0]
+        end_l[1] = end[1] - offset[1]
+        end_l[2] = end[2] - offset[2]
       }
 
       if (hullcount[0] === 1) {
@@ -411758,7 +413802,7 @@
         )
       } else {
         var last_hitgroup = 0
-        var trace_hitbox = new trace_t()
+        var trace_hitbox = locals.trace_hitbox
 
         for (var i = 0; i < hullcount[0]; i++) {
           PM_InitTrace(trace_hitbox, end)
@@ -411795,12 +413839,19 @@
 
       if (trace.fraction !== 1.0) {
         // compute endpos (generic case)
-        VectorLerp(start, trace.fraction, end, trace.endpos)
+        // JS: VectorLerp( start, trace->fraction, end, trace->endpos ), written
+        // out (see SV_ClipMoveToEntity_locals_t)
+        frac = trace.fraction
+        endpos = trace.endpos
+        endpos[0] = start[0] + frac * (end[0] - start[0])
+        endpos[1] = start[1] + frac * (end[1] - start[1])
+        endpos[2] = start[2] + frac * (end[2] - start[2])
 
         if (rotated) {
           // transform plane
-          var temp = VecClone(trace.plane.normal)
-          var dist = [0]
+          var temp = locals.temp
+          var dist = locals.dist
+          VectorCopy(trace.plane.normal, temp)
           Matrix4x4_TransformPositivePlane(
             matrix,
             temp,
@@ -411817,6 +413868,8 @@
       if (trace.fraction < 1.0 || trace.startsolid) {
         trace.ent = ent
       }
+
+      SV_ClipMoveToEntity_depth = depth
     }
 
     /*
@@ -412081,7 +414134,7 @@
         SV_PortalCSG(touch, clip.mins, clip.maxs, clip.start, clip.end, clip.trace)
       }
 
-      trace = new trace_t() // JS: C's local trace_t
+      trace = clip.cliptrace // JS: C's local trace_t, kept with the clip
 
       if (touch.v.solid === SOLID_CUSTOM) {
         SV_CustomClipMoveToEntity(
@@ -412228,7 +414281,7 @@
           return
         }
 
-        trace = new trace_t() // JS: C's local trace_t
+        trace = clip.cliptrace // JS: C's local trace_t, kept with the clip
         SV_ClipMoveToEntity(touch, clip.start, clip.mins, clip.maxs, clip.end, trace)
 
         // JS: fills clip.trace in place
@@ -412249,21 +414302,40 @@
       }
     }
 
+    // JS: the moveclip_t of SV_Move and SV_MoveNoEnts (C's local, zeroed),
+    // made once for each depth of their calls (for less garbage: about 40
+    // calls a frame with 9 bots). Each member is written before it is read, as
+    // in C (the trace by PM_InitTrace). SV_Move_depth is the depth of the call
+    // that runs; a Host_Error inside leaves it higher than 0, which only makes
+    // the next calls use later clips.
+    var SV_Move_clips = []
+    var SV_Move_depth = 0
+
     /*
     ==================
     SV_Move
     ==================
     */
-    // JS: returns a new trace_t (C returns the struct by value)
-    function SV_Move(start, mins, maxs, end, type, e, monsterclip) {
-      var clip = new moveclip_t()
+    // JS: C returns the struct by value: the result is copied into out, a
+    // trace_t of the caller (JS only), or into a new trace_t when out is not
+    // given, and returned
+    function SV_Move(start, mins, maxs, end, type, e, monsterclip, out) {
+      var depth = SV_Move_depth
+      var clip
+
+      if (depth === SV_Move_clips.length) {
+        SV_Move_clips.push(new moveclip_t())
+      }
+      clip = SV_Move_clips[depth]
+      SV_Move_depth = depth + 1
 
       SV_ClipMoveToEntity(SV_EdictNum(0), start, mins, maxs, end, clip.trace)
 
       if (clip.trace.fraction !== 0.0) {
         var trace_fraction = clip.trace.fraction
-        var trace_endpos = VecClone(clip.trace.endpos)
+        var trace_endpos = clip.trace_endpos
 
+        VectorCopy(clip.trace.endpos, trace_endpos)
         clip.trace.fraction = 1.0
         clip.start = start
         clip.end = trace_endpos
@@ -412303,7 +414375,12 @@
 
       SV_CopyTraceToGlobal(clip.trace)
 
-      return clip.trace
+      SV_Move_depth = depth
+      if (!out) {
+        out = new trace_t()
+      }
+      out.copyFrom(clip.trace)
+      return out
     }
 
     /*
@@ -412311,14 +414388,24 @@
     SV_MoveNoEnts
     ==================
     */
-    // JS: returns a new trace_t (C returns the struct by value)
+    // JS: returns a new trace_t (C returns the struct by value); the clip as
+    // in SV_Move
     function SV_MoveNoEnts(start, mins, maxs, end, type, e) {
-      var clip = new moveclip_t()
+      var depth = SV_Move_depth
+      var clip
+      var result
+
+      if (depth === SV_Move_clips.length) {
+        SV_Move_clips.push(new moveclip_t())
+      }
+      clip = SV_Move_clips[depth]
+      SV_Move_depth = depth + 1
 
       SV_ClipMoveToEntity(SV_EdictNum(0), start, mins, maxs, end, clip.trace)
 
       if (clip.trace.fraction !== 0.0) {
-        var trace_endpos = VecClone(clip.trace.endpos)
+        var trace_endpos = clip.trace_endpos
+        VectorCopy(clip.trace.endpos, trace_endpos)
         var trace_fraction = clip.trace.fraction
         clip.trace.fraction = 1.0
         clip.start = start
@@ -412350,7 +414437,10 @@
 
       SV_CopyTraceToGlobal(clip.trace)
 
-      return clip.trace
+      SV_Move_depth = depth
+      result = new trace_t()
+      result.copyFrom(clip.trace)
+      return result
     }
 
     /*
@@ -412361,18 +414451,20 @@
     assume pTextureEntity is valid
     ==================
     */
+    // JS: the locals of SV_TraceSurface that are arrays, made once: each is
+    // written before it is read, and nothing it calls traces a surface
+    var SV_TraceSurface_matrix = matrix4x4()
+    var SV_TraceSurface_start_l = [0, 0, 0]
+    var SV_TraceSurface_end_l = [0, 0, 0]
+    var SV_TraceSurface_offset = [0, 0, 0]
+
     function SV_TraceSurface(ent, start, end) {
-      var matrix = [
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-      ]
+      var matrix = SV_TraceSurface_matrix
       var bmodel
       var hull
-      var start_l = [0, 0, 0]
-      var end_l = [0, 0, 0]
-      var offset = [0, 0, 0]
+      var start_l = SV_TraceSurface_start_l
+      var end_l = SV_TraceSurface_end_l
+      var offset = SV_TraceSurface_offset
 
       bmodel = SV_ModelHandle(ent.v.modelindex)
       if (!bmodel || bmodel.type !== mod_brush) {
