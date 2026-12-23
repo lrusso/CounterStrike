@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8">
-    <title>CS 1.6 ZIP Cleaner</title>
+    <title>Counter-Strike ZIP Cleaner</title>
     <link
       rel="icon"
       sizes="16x16"
@@ -23,21 +23,21 @@
     </style>
   </head>
   <body>
-    <h1>CS 1.6 ZIP Cleaner</h1>
+    <h1>Counter-Strike ZIP Cleaner</h1>
     <p class="lede">
       Select your ZIP file (with the <code>valve</code> and <code>cstrike</code>
-      folders) to remove the files that Counter-Strike 1.6 in the browser never reads
-      and compress the rest again. Everything runs in your browser — no upload.
+      folders) to remove the files that Counter-Strike in the browser never reads and
+      compress the rest again. Everything runs in your browser — no upload.
     </p>
     <div class="row">
       <input type="file" id="picker" accept=".zip">
     </div>
     <div class="row">
-      <button id="clean" disabled>Generate Counter Strike 1.6.zip</button>
+      <button id="clean" disabled>Generate Counter Strike.zip</button>
     </div>
     <pre id="log"></pre>
-    <a id="download" href="#" download="Counter Strike 1.6.zip"
-      >Download Counter Strike 1.6.zip</a
+    <a id="download" href="#" download="Counter Strike.zip"
+      >Download Counter Strike.zip</a
     >
     <script>
       function CleanerCodec() {
@@ -2776,7 +2776,7 @@
       var CLEANER_PIECE = 1048576 // bytes of a file that one worker deflates
       var CLEANER_DICT = 32768 // bytes before a piece that its matches may use
       var CLEANER_WAITING = 134217728 // most bytes inflated and not yet deflated
-      var CLEANER_OUTPUT = "Counter Strike 1.6.zip" // the name of the new zip
+      var CLEANER_OUTPUT = "Counter Strike.zip" // the name of the new zip
 
       var picker = document.getElementById("picker")
       var cleanBtn = document.getElementById("clean")
