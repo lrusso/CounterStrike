@@ -76,6 +76,15 @@ The most came from the garbage of the game, 46 → about 6 MB a second, so V8 no
 
 While the agents worked the user asked for a minifier in `tools/` whose output runs as well as `CounterStrike.js`: `tools/minify.js` (see "Layout"). The minified file the user had made with Terser's default options made about 18 MB more garbage a second in a match, and Chrome kept its text as two-byte (7.4 MB): with the new code, 342–351 MB as the mean of 60 s of play instead of 277–289. See `PORTING.md`, "Memory", "Vectors", "Studio models", "Files", "Browser" and "Tools".
 
+Memory, fourth round (2026-12-23): "again, this Counter-Strike port works perfectly, it plays smoothly and everything is perfect. Now launch 20 agents to see whether it can be made to use less RAM; the user's experience must be exactly the same (unless the change makes the waiting/loading time shorter)." Each agent took one part: the zip kept on the disk, the WADs, the menu fonts, the buffers of the loads, `malloc` after a map load, sound, the garbage of the server, of the client, of the engine and of the renderer, what V8 keeps, the BSP, entity states and the network, the server's objects (the nav mesh, the bots), the client's objects, the script and V8's code, studio models, the menu, the WebGL layer, the GPU process. 14 patches were joined; R01, R11 and R16 gave studies, no patch. Left out: the zip read from the disk while playing (73 MB less, but a `map` bound to a key would wait 25–50 ms for its bytes, and the zip would have to stay on the disk unchanged), the model sharing of the menu's cache (24 MB more for the first 8 s at the menu, with the other changes), the font atlases in `ALPHA` with a new shader (a one-time compile of 145 ms on each machine), the server's shared `weapon_data_t` (0.45 MB, more time a frame), and a second patch for the silent sound blocks (the same idea as the one joined). On de_dust2 with 9 bots (Mac M4 Pro, real GPU, the Cleaner's zip), the tab without a forced collection:
+
+- in the game (`CounterStrike.min.js`), the mean of 60 s of play 278–282 → 255–258 MB, its highest sample 294–301 → 264–267 MB;
+- at the menu (`CounterStrike.js`), 341 → 327 MB for the first 8 s, 294 → 282 MB until about 22 s, then 259 → 250 MB;
+- after a forced collection, 247 → 236 MB at the menu and 286 → 255 MB in the game; the GPU process 309–311 → 303–304 MB while playing;
+- the start about 50 ms shorter (the menu fonts), the first map load about 35 ms shorter (the WAD lumps, the bounds of the studio models, the hulls of the BSP).
+
+The most came from the buffers of the loads (Chrome kept 21 MB of the pages of freed `ArrayBuffer`s in the game, now 6.5), the garbage of the game (5.1 → 3.3 MB a second: `Q_FLOAT0` for the floats of the server, which halved the optimized code V8 threw away), the animations of the studio models shared sequence by sequence (13.6 → 9.3 MB), and the menu fonts made first only up to U+00FF (10 MB of Chrome's font caches at the menu). Also a leak: the nav mesh of a map stayed alive after the next one, through a static of the third round. The frames and the one violation (`CWorld::Precache`) stayed the same. The deterministic run gives the same packets, console and state; the pixels of 759 frames of play and every texture level on 4 maps are the same, except the font atlases, made later, and the white sprites, stored as `ALPHA`. See `PORTING.md`, "Memory" (the list, the new rules for new code, what was left out), "Structs", "Studio models", "Brush models", "Files" and "Browser".
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
@@ -102,7 +111,7 @@ While the agents worked the user asked for a minifier in `tools/` whose output r
 
 ```
 CounterStrike.htm   the page: zip button, spinner, embedCounterStrike, Ctrl+F (Cmd+F) for full screen, Ctrl+3 (Cmd+3) for the sound
-CounterStrike.js    all the code: 700 sections, one per C/C++ file (~411,000 lines, ~12 MB)
+CounterStrike.js    all the code: 700 sections, one per C/C++ file (~417,000 lines, ~12 MB)
 CounterStrike.min.js  CounterStrike.js minified (one line, ~3.9 MB), made by tools/minify.js: the script the page loads
 Cleaner.htm         removes from a game zip the files the port never reads, deflates the rest again
 README.md           the user's
@@ -292,6 +301,10 @@ Asked whether to fix them as in DoomJS (an `// eslint-disable-next-line no-unuse
   - The footprint at the menu moves with the moment of V8's next major collection: sample it every second.
   - The time of a load varies by about 50 ms from run to run and moves by whole frames (more with another session's Chromes on the machine): compare the JavaScript time of the load, and for 1 or 2 ms trust a timer of the changed code.
   - An agent's `pkill -f` stopped other agents' runs: stop only your own processes, by PID.
+- The fourth round (2026-12-23) had its tools in the scratchpad (`ram4/`; a reboot clears it): those of the third round (`memmean.js`, `memmenu.js`, `loadj.js`, `viol.js`, `mem.js`, `alloc.js`, `slot.js`, `lintcmp.js`), `INT/dettools/det.js` with the `state.js` that reads the flat `cl_entity_t.ph` (`unflatPh`), `R09/tools/detalloc.js` and `an2.js` (the garbage of a deterministic run, by module and function), `R10/tools/detx.js` (pixels), `R19/tools/dettex.js` (every texture level), `INT/v/det2.js` (the menu, de_dust2, the console, cs_italy), `R03/tools/startj.js` (the time of the start), and each agent's `REPORT.md`. What it learned:
+  - A field made as `0` that later holds a fraction makes V8 drop its maps and the optimized code built on them; `node --trace-generalization` and Chrome's `--log-maps` show where.
+  - Chrome keeps about 3 KB of font caches for each glyph and size a canvas measures or draws, and never frees them.
+  - A shader whose text changes costs a one-time compile in Metal on each machine (a frame of about 145 ms): a change of the WebGL layer that the player must not notice keeps the shaders as they are.
 - Chrome's "[Violation]" messages (a task over 50 ms; an event handler over 150 ms): `Log.enable` and `Log.startViolationsReport` (`config: [{ name: "longTask", threshold: 50 }, ...]`) send them to the DevTools protocol as `Log.entryAdded` with `source` "violation". The session of the long tasks used `viol.js` in its scratchpad (`viol/`): the real page with the real GPU, the zip, Multiplayer > LAN game > de_dust2 > OK, the CTs, 8 s of play; it printed the violations, and with the profiler on (`PROF=1`) every stretch of JS over 50 ms with its functions. Its profile joins tasks that follow each other with no idle time: trust Chrome's messages for what a task is. Measure the messages with the profiler off (`PROF=0`).
 
 ### Cleaner
