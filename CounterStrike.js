@@ -53666,7 +53666,13 @@
           continue
         }
 
-        if ((el.key & 0xfff) === ent.index) {
+        // JS: not for an entity of index 0 (C has no such test). A temp entity
+        // (the client corpse of CreateCorpse, a shell) has index 0, and so has
+        // an elight with no entity (key 0: the muzzle flash of
+        // R_StudioClientEvents): C moved that light onto the temp entity drawn
+        // after it, wherever the shot was, and lit it (a corpse glowed in the
+        // dark at each shot of anyone)
+        if (ent.index !== 0 && (el.key & 0xfff) === ent.index) {
           var att = (el.key >> 12) & 0xf
 
           if (att) {
