@@ -130377,7 +130377,11 @@
         this.m_bDrawStroke
       )
 
-      ypos = Q_fround(Scoreboard_RowPos(list_slot) + 5) | 0
+      // JS: 3 pixels lower than C's 5, at the user's request: the letters of the
+      // heading line (the server name and the names of the columns) centered
+      // between the top of the box and the separator line below them (with 5,
+      // 6 empty rows above the capitals and 13 under them)
+      ypos = Q_fround(Scoreboard_RowPos(list_slot) + 5 + 3) | 0
 
       if (gHUD.m_szServerName.length > 0) {
         // snprintf( ServerName, 80, "%s", (char*)(gHUD.m_Teamplay ? "TEAMS" : "PLAYERS"), gHUD.m_szServerName );

@@ -1,0 +1,3594 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <title>CS 1.6 ZIP Cleaner</title>
+    <link
+      rel="icon"
+      sizes="16x16"
+      type="image/png"
+      href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAOElEQVR42mNgoBXYKcH9Hx2TrZFog/ApJMoQQgrwypPlX1JsH2kG0MwVJKUDshISxUmZKpmJVAAAFkqNBQQMnrkAAAAASUVORK5CYII="
+    >
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 720px; margin: 2em auto; padding: 0 1em; color: #222; }
+      h1 { font-size: 1.3em; margin-bottom: 0.2em; }
+      p.lede { color: #555; margin-top: 0; }
+      .row { margin: 1em 0; }
+      button { padding: 0.5em 1em; font-size: 1em; cursor: pointer; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      #log { background: #f4f4f4; padding: 1em; border-radius: 4px; white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.85em; min-height: 4em; max-height: 22em; overflow: auto; }
+      #download { display: none; margin-top: 1em; font-weight: bold; text-decoration: none; padding: 0.6em 1em; background: #2b7a2b; color: #fff; border-radius: 4px; }
+      #download:hover { background: #246a24; }
+      code { background: #eee; padding: 0 0.3em; border-radius: 3px; }
+    </style>
+  </head>
+  <body>
+    <h1>CS 1.6 ZIP Cleaner</h1>
+    <p class="lede">
+      Select your ZIP file (with the <code>valve</code> and <code>cstrike</code>
+      folders) to remove the files that Counter-Strike 1.6 in the browser never reads
+      and compress the rest again. Everything runs in your browser — no upload.
+    </p>
+    <div class="row">
+      <input type="file" id="picker" accept=".zip">
+    </div>
+    <div class="row">
+      <button id="clean" disabled>Generate Counter Strike 1.6.zip</button>
+    </div>
+    <pre id="log"></pre>
+    <a id="download" href="#" download="Counter Strike 1.6.zip"
+      >Download Counter Strike 1.6.zip</a
+    >
+    <script>
+      function CleanerCodec() {
+        // -------------------------------------------------------------------------
+        // tables of the format (RFC 1951)
+        // -------------------------------------------------------------------------
+
+        var LEN_BASE = [
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+          67, 83, 99, 115, 131, 163, 195, 227, 258,
+        ]
+        var LEN_EXTRA = [
+          0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5,
+          5, 5, 5, 0,
+        ]
+        var DIST_BASE = [
+          1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+          769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+        ]
+        var DIST_EXTRA = [
+          0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
+          11, 11, 12, 12, 13, 13,
+        ]
+        var CL_ORDER = [
+          16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+        ]
+
+        var WINDOW = 32768
+        var MAX_MATCH = 258
+        var HASH_SIZE = 65536
+
+        var CRC_TABLE = new Int32Array(256)
+
+        // the symbol, the extra bits and their value of each length and distance
+        var LEN_SYM = new Uint16Array(MAX_MATCH + 1)
+        var LEN_XBITS = new Uint8Array(MAX_MATCH + 1)
+        var LEN_XVAL = new Uint16Array(MAX_MATCH + 1)
+        var DIST_SYM = new Uint8Array(WINDOW + 1)
+
+        // the fixed codes of block type 1
+        var FIXED_LL = new Uint8Array(288)
+        var FIXED_D = new Uint8Array(30)
+
+        function initTables() {
+          var i
+          var c
+          var k
+          var s
+          var l
+          var d
+
+          for (i = 0; i < 256; i++) {
+            c = i
+            for (k = 0; k < 8; k++) {
+              c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+            }
+            CRC_TABLE[i] = c
+          }
+
+          for (s = 0; s < 29; s++) {
+            for (l = LEN_BASE[s]; l < LEN_BASE[s] + (1 << LEN_EXTRA[s]); l++) {
+              if (l <= MAX_MATCH) {
+                LEN_SYM[l] = 257 + s
+                LEN_XBITS[l] = LEN_EXTRA[s]
+                LEN_XVAL[l] = l - LEN_BASE[s]
+              }
+            }
+          }
+          // 258 has a code of its own (285), not 284 with 31 as extra bits
+          LEN_SYM[258] = 285
+          LEN_XBITS[258] = 0
+          LEN_XVAL[258] = 0
+
+          for (s = 0; s < 30; s++) {
+            for (d = DIST_BASE[s]; d < DIST_BASE[s] + (1 << DIST_EXTRA[s]); d++) {
+              DIST_SYM[d] = s
+            }
+          }
+
+          for (i = 0; i < 288; i++) {
+            FIXED_LL[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8
+          }
+          for (i = 0; i < 30; i++) {
+            FIXED_D[i] = 5
+          }
+        }
+
+        initTables()
+
+        // -------------------------------------------------------------------------
+        // CRC-32
+        // -------------------------------------------------------------------------
+
+        function crc32(data, start, end) {
+          var c = -1
+          var i
+
+          for (i = start; i < end; i++) {
+            c = CRC_TABLE[(c ^ data[i]) & 255] ^ (c >>> 8)
+          }
+          return (c ^ -1) >>> 0
+        }
+
+        // -------------------------------------------------------------------------
+        // Huffman codes
+        // -------------------------------------------------------------------------
+
+        // reverses the low "len" bits of "code" (deflate sends the codes from their
+        // first bit, the stream is read from the low bit of each byte)
+        function reverseBits(code, len) {
+          var r = 0
+          var i
+
+          for (i = 0; i < len; i++) {
+            r = (r << 1) | (code & 1)
+            code = code >>> 1
+          }
+          return r
+        }
+
+        // the canonical codes of a list of lengths, already reversed
+        function makeCodes(lengths, count) {
+          var blCount = new Uint16Array(16)
+          var nextCode = new Uint16Array(16)
+          var codes = new Uint16Array(count)
+          var code = 0
+          var i
+          var len
+
+          for (i = 0; i < count; i++) {
+            blCount[lengths[i]] = blCount[lengths[i]] + 1
+          }
+          blCount[0] = 0
+          for (len = 1; len < 16; len++) {
+            code = (code + blCount[len - 1]) << 1
+            nextCode[len] = code
+          }
+          for (i = 0; i < count; i++) {
+            len = lengths[i]
+            if (len) {
+              codes[i] = reverseBits(nextCode[len], len)
+              nextCode[len] = nextCode[len] + 1
+            }
+          }
+          return codes
+        }
+
+        // the lengths of the codes of a minimum redundancy code for "freqs", at most
+        // "maxBits" long, written into "lengths". Every symbol with a frequency gets
+        // a code; when fewer than two have one, the first unused symbols get a code
+        // too, so the code is complete (some inflaters refuse a single code).
+        var huffSyms = new Int32Array(320)
+        var huffW = new Float64Array(320)
+        var huffCount = new Int32Array(32)
+
+        function huffLengths(freqs, count, maxBits, lengths) {
+          var n = 0
+          var i
+          var j
+          var s
+          var w
+          var root
+          var leaf
+          var next
+          var avbl
+          var used
+          var dpth
+          var total
+
+          for (i = 0; i < count; i++) {
+            lengths[i] = 0
+            if (freqs[i] > 0) {
+              huffSyms[n] = i
+              n = n + 1
+            }
+          }
+          for (i = 0; n < 2 && i < count; i++) {
+            if (!(freqs[i] > 0)) {
+              huffSyms[n] = i
+              n = n + 1
+            }
+          }
+          if (n < 2) {
+            for (i = 0; i < n; i++) {
+              lengths[huffSyms[i]] = 1
+            }
+            return
+          }
+
+          // sort the symbols by frequency (insertion sort: at most 288 symbols,
+          // mostly in order)
+          for (i = 1; i < n; i++) {
+            s = huffSyms[i]
+            w = freqs[s] > 0 ? freqs[s] : 0
+            j = i - 1
+            while (j >= 0 && (freqs[huffSyms[j]] > 0 ? freqs[huffSyms[j]] : 0) > w) {
+              huffSyms[j + 1] = huffSyms[j]
+              j = j - 1
+            }
+            huffSyms[j + 1] = s
+          }
+          for (i = 0; i < n; i++) {
+            w = freqs[huffSyms[i]]
+            huffW[i] = w > 0 ? w : 0
+          }
+
+          // Moffat and Katajainen, "In-place calculation of minimum-redundancy
+          // codes" (1995): the weights become the code lengths
+          huffW[0] = huffW[0] + huffW[1]
+          root = 0
+          leaf = 2
+          for (next = 1; next < n - 1; next++) {
+            if (leaf >= n || huffW[root] < huffW[leaf]) {
+              huffW[next] = huffW[root]
+              huffW[root] = next
+              root = root + 1
+            } else {
+              huffW[next] = huffW[leaf]
+              leaf = leaf + 1
+            }
+            if (leaf >= n || (root < next && huffW[root] < huffW[leaf])) {
+              huffW[next] = huffW[next] + huffW[root]
+              huffW[root] = next
+              root = root + 1
+            } else {
+              huffW[next] = huffW[next] + huffW[leaf]
+              leaf = leaf + 1
+            }
+          }
+          huffW[n - 2] = 0
+          for (next = n - 3; next >= 0; next--) {
+            huffW[next] = huffW[huffW[next]] + 1
+          }
+          avbl = 1
+          used = 0
+          dpth = 0
+          root = n - 2
+          next = n - 1
+          while (avbl > 0) {
+            while (root >= 0 && huffW[root] === dpth) {
+              used = used + 1
+              root = root - 1
+            }
+            while (avbl > used) {
+              huffW[next] = dpth
+              next = next - 1
+              avbl = avbl - 1
+            }
+            avbl = 2 * used
+            dpth = dpth + 1
+            used = 0
+          }
+
+          // huffW[i] is now the length of the code of huffSyms[i] (the rarest
+          // first, the longest first). Too long codes: shorten them as miniz does,
+          // keeping the code complete.
+          for (i = 0; i < 32; i++) {
+            huffCount[i] = 0
+          }
+          for (i = 0; i < n; i++) {
+            j = huffW[i] > maxBits ? maxBits : huffW[i]
+            huffCount[j] = huffCount[j] + 1
+          }
+          total = 0
+          for (i = 1; i <= maxBits; i++) {
+            total = total + huffCount[i] * Math.pow(2, maxBits - i)
+          }
+          while (total > Math.pow(2, maxBits)) {
+            huffCount[maxBits] = huffCount[maxBits] - 1
+            for (i = maxBits - 1; i > 0; i--) {
+              if (huffCount[i]) {
+                huffCount[i] = huffCount[i] - 1
+                huffCount[i + 1] = huffCount[i + 1] + 2
+                break
+              }
+            }
+            total = total - 1
+          }
+
+          // the longest codes to the rarest symbols
+          j = 0
+          for (i = maxBits; i > 0; i--) {
+            for (s = huffCount[i]; s > 0; s--) {
+              lengths[huffSyms[j]] = i
+              j = j + 1
+            }
+          }
+        }
+
+        // -------------------------------------------------------------------------
+        // inflate
+        // -------------------------------------------------------------------------
+
+        var inLL = new Uint8Array(320)
+        var inD = new Uint8Array(32)
+        var inCL = new Uint8Array(19)
+        var inTableLL = new Int32Array(32768)
+        var inTableD = new Int32Array(32768)
+        var inTableCL = new Int32Array(32768)
+
+        // a table of 2^15 entries: (symbol << 4) | length, indexed by the next 15
+        // bits of the stream; false when the lengths do not make a code
+        function inBuild(lengths, count, table) {
+          var codes
+          var blCount = new Uint16Array(16)
+          var i
+          var len
+          var step
+          var k
+          var left = 1
+
+          for (i = 0; i < count; i++) {
+            blCount[lengths[i]] = blCount[lengths[i]] + 1
+          }
+          for (len = 1; len < 16; len++) {
+            left = left * 2 - blCount[len]
+            if (left < 0) {
+              return false
+            }
+          }
+          for (i = 0; i < 32768; i++) {
+            table[i] = 0
+          }
+          codes = makeCodes(lengths, count)
+          for (i = 0; i < count; i++) {
+            len = lengths[i]
+            if (len) {
+              step = 1 << len
+              for (k = codes[i]; k < 32768; k = k + step) {
+                table[k] = (i << 4) | len
+              }
+            }
+          }
+          return true
+        }
+
+        // inflates the raw deflate stream src[start..end) into out (whose length is
+        // the size the stream must give); returns false when the stream is broken
+        // or does not give exactly that many bytes
+        function inflate(src, start, end, out) {
+          var pos = start
+          var bitbuf = 0
+          var bitcnt = 0
+          var outpos = 0
+          var outlen = out.length
+          var last = 0
+          var type
+          var len
+          var nlen
+          var i
+          var e
+          var sym
+          var hlit
+          var hdist
+          var hclen
+          var n
+          var prev
+          var rep
+          var dist
+          var from
+
+          function need(bits) {
+            while (bitcnt < bits) {
+              if (pos < end) {
+                bitbuf = bitbuf | (src[pos] << bitcnt)
+              } else if (pos > end + 4) {
+                return false
+              }
+              pos = pos + 1
+              bitcnt = bitcnt + 8
+            }
+            return true
+          }
+
+          function take(bits) {
+            var v = bitbuf & ((1 << bits) - 1)
+
+            bitbuf = bitbuf >>> bits
+            bitcnt = bitcnt - bits
+            return v
+          }
+
+          while (!last) {
+            if (!need(3)) {
+              return false
+            }
+            last = take(1)
+            type = take(2)
+
+            if (type === 0) {
+              // stored: from the next byte
+              bitbuf = 0
+              pos = pos - (bitcnt >> 3)
+              bitcnt = 0
+              if (pos + 4 > end) {
+                return false
+              }
+              len = src[pos] | (src[pos + 1] << 8)
+              nlen = src[pos + 2] | (src[pos + 3] << 8)
+              pos = pos + 4
+              if (
+                (len ^ 0xffff) !== nlen ||
+                pos + len > end ||
+                outpos + len > outlen
+              ) {
+                return false
+              }
+              out.set(src.subarray(pos, pos + len), outpos)
+              pos = pos + len
+              outpos = outpos + len
+              continue
+            }
+
+            if (type === 1) {
+              for (i = 0; i < 288; i++) {
+                inLL[i] = FIXED_LL[i]
+              }
+              for (i = 0; i < 30; i++) {
+                inD[i] = 5
+              }
+              inD[30] = 5
+              inD[31] = 5
+              inBuild(inLL, 288, inTableLL)
+              inBuild(inD, 32, inTableD)
+            } else if (type === 2) {
+              if (!need(14)) {
+                return false
+              }
+              hlit = take(5) + 257
+              hdist = take(5) + 1
+              hclen = take(4) + 4
+              for (i = 0; i < 19; i++) {
+                inCL[i] = 0
+              }
+              for (i = 0; i < hclen; i++) {
+                if (!need(3)) {
+                  return false
+                }
+                inCL[CL_ORDER[i]] = take(3)
+              }
+              if (!inBuild(inCL, 19, inTableCL)) {
+                return false
+              }
+              n = 0
+              prev = 0
+              while (n < hlit + hdist) {
+                if (!need(15)) {
+                  return false
+                }
+                e = inTableCL[bitbuf & 32767]
+                if (!e) {
+                  return false
+                }
+                take(e & 15)
+                sym = e >> 4
+                if (sym < 16) {
+                  prev = sym
+                  rep = 1
+                } else if (sym === 16) {
+                  if (n === 0 || !need(2)) {
+                    return false
+                  }
+                  rep = 3 + take(2)
+                } else if (sym === 17) {
+                  if (!need(3)) {
+                    return false
+                  }
+                  prev = 0
+                  rep = 3 + take(3)
+                } else {
+                  if (!need(7)) {
+                    return false
+                  }
+                  prev = 0
+                  rep = 11 + take(7)
+                }
+                if (n + rep > hlit + hdist) {
+                  return false
+                }
+                while (rep > 0) {
+                  if (n < hlit) {
+                    inLL[n] = prev
+                  } else {
+                    inD[n - hlit] = prev
+                  }
+                  n = n + 1
+                  rep = rep - 1
+                }
+              }
+              for (i = hlit; i < 288; i++) {
+                inLL[i] = 0
+              }
+              for (i = hdist; i < 32; i++) {
+                inD[i] = 0
+              }
+              if (!inLL[256]) {
+                return false
+              }
+              if (!inBuild(inLL, 288, inTableLL) || !inBuild(inD, 32, inTableD)) {
+                return false
+              }
+            } else {
+              return false
+            }
+
+            // the symbols of the block
+            for (;;) {
+              if (!need(15)) {
+                return false
+              }
+              e = inTableLL[bitbuf & 32767]
+              if (!e) {
+                return false
+              }
+              take(e & 15)
+              sym = e >> 4
+              if (sym < 256) {
+                if (outpos >= outlen) {
+                  return false
+                }
+                out[outpos] = sym
+                outpos = outpos + 1
+                continue
+              }
+              if (sym === 256) {
+                break
+              }
+              sym = sym - 257
+              if (sym >= 29) {
+                return false
+              }
+              len = LEN_BASE[sym]
+              if (LEN_EXTRA[sym]) {
+                if (!need(LEN_EXTRA[sym])) {
+                  return false
+                }
+                len = len + take(LEN_EXTRA[sym])
+              }
+              if (!need(15)) {
+                return false
+              }
+              e = inTableD[bitbuf & 32767]
+              if (!e) {
+                return false
+              }
+              take(e & 15)
+              sym = e >> 4
+              if (sym >= 30) {
+                return false
+              }
+              dist = DIST_BASE[sym]
+              if (DIST_EXTRA[sym]) {
+                if (!need(DIST_EXTRA[sym])) {
+                  return false
+                }
+                dist = dist + take(DIST_EXTRA[sym])
+              }
+              if (dist > outpos || outpos + len > outlen) {
+                return false
+              }
+              from = outpos - dist
+              for (i = 0; i < len; i++) {
+                out[outpos + i] = out[from + i]
+              }
+              outpos = outpos + len
+            }
+          }
+
+          // the stream must end in its last byte
+          return outpos === outlen && pos - (bitcnt >> 3) === end
+        }
+
+        // -------------------------------------------------------------------------
+        // deflate: matches
+        // -------------------------------------------------------------------------
+
+        // Every match of each position of src[start..n): the longest one at each
+        // distance that makes the match longer, nearest first. A position inside a
+        // match of MAX_MATCH bytes is not searched (the parse takes that match).
+        // The bytes before "start" are the dictionary (the end of the data before).
+        function findMatches(src, start, n, maxChain) {
+          var head = new Int32Array(HASH_SIZE)
+          var prev = new Int32Array(n)
+          var mOff = new Int32Array(n - start + 1)
+          var cap = (n - start) * 2 + 1024
+          var mLen = new Uint16Array(cap)
+          var mDist = new Uint16Array(cap)
+          var count = 0
+          var skip = 0
+          var p
+          var h
+          var cand
+          var limit
+          var chain
+          var best
+          var maxLen
+          var l
+          var grow
+          var b0
+          var b1
+
+          for (p = 0; p < n; p++) {
+            if (p >= start) {
+              mOff[p - start] = count
+            }
+            if (p + 3 > n) {
+              continue
+            }
+            h = ((src[p] << 8) ^ (src[p + 1] << 4) ^ (src[p + 2] * 40503)) & 65535
+            if (p >= start && p >= skip) {
+              cand = head[h] - 1
+              limit = p - WINDOW
+              chain = maxChain
+              best = 2
+              maxLen = n - p < MAX_MATCH ? n - p : MAX_MATCH
+              b0 = src[p]
+              b1 = src[p + 1]
+              while (cand >= 0 && cand >= limit && chain > 0) {
+                chain = chain - 1
+                if (
+                  src[cand + best] === src[p + best] &&
+                  src[cand] === b0 &&
+                  src[cand + 1] === b1 &&
+                  src[cand + 2] === src[p + 2]
+                ) {
+                  l = 3
+                  while (l < maxLen && src[cand + l] === src[p + l]) {
+                    l = l + 1
+                  }
+                  if (l > best) {
+                    if (count + 1 > cap) {
+                      cap = cap * 2
+                      grow = new Uint16Array(cap)
+                      grow.set(mLen)
+                      mLen = grow
+                      grow = new Uint16Array(cap)
+                      grow.set(mDist)
+                      mDist = grow
+                    }
+                    mLen[count] = l
+                    mDist[count] = p - cand
+                    count = count + 1
+                    best = l
+                    if (l >= maxLen) {
+                      break
+                    }
+                  }
+                }
+                cand = prev[cand] - 1
+              }
+              if (best >= MAX_MATCH) {
+                skip = p + best
+              }
+            }
+            prev[p] = head[h]
+            head[h] = p + 1
+          }
+          mOff[n - start] = count
+
+          return { off: mOff, len: mLen, dist: mDist }
+        }
+
+        // -------------------------------------------------------------------------
+        // deflate: the cost of a block
+        // -------------------------------------------------------------------------
+
+        var hdrLens = new Uint8Array(320)
+        var hdrSyms = new Uint8Array(320)
+        var hdrXtra = new Uint8Array(320)
+        var hdrFreq = new Int32Array(19)
+        var hdrCL = new Uint8Array(19)
+
+        // The code lengths of the header in their run length form (symbols 16, 17
+        // and 18 only when the flags allow them); returns the number of symbols.
+        function hdrRle(ll, numLL, d, numD, use16, use17, use18) {
+          var total = numLL + numD
+          var n = 0
+          var i = 0
+          var v
+          var run
+          var r
+
+          for (i = 0; i < numLL; i++) {
+            hdrLens[i] = ll[i]
+          }
+          for (i = 0; i < numD; i++) {
+            hdrLens[numLL + i] = d[i]
+          }
+
+          i = 0
+          while (i < total) {
+            v = hdrLens[i]
+            run = 1
+            while (i + run < total && hdrLens[i + run] === v) {
+              run = run + 1
+            }
+            i = i + run
+            if (v === 0 && (use17 || use18)) {
+              while (run >= 3) {
+                if (use18 && run >= 11) {
+                  r = run > 138 ? 138 : run
+                  hdrSyms[n] = 18
+                  hdrXtra[n] = r - 11
+                } else if (use17) {
+                  r = run > 10 ? 10 : run
+                  hdrSyms[n] = 17
+                  hdrXtra[n] = r - 3
+                } else {
+                  break
+                }
+                n = n + 1
+                run = run - r
+              }
+            }
+            if (run > 0 && use16 && run >= 4) {
+              // the first one as it is, then repeats of 3 to 6
+              hdrSyms[n] = v
+              n = n + 1
+              run = run - 1
+              while (run >= 3) {
+                r = run > 6 ? 6 : run
+                hdrSyms[n] = 16
+                hdrXtra[n] = r - 3
+                n = n + 1
+                run = run - r
+              }
+            }
+            while (run > 0) {
+              hdrSyms[n] = v
+              n = n + 1
+              run = run - 1
+            }
+          }
+          return n
+        }
+
+        var CL_XBITS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7]
+
+        // The bits of the header of a dynamic block for these code lengths, with
+        // the best choice of run length symbols; leaves that choice in hdrBest.
+        var hdrBest = { use16: true, use17: true, use18: true }
+
+        function headerBits(ll, d) {
+          var numLL = 286
+          var numD = 30
+          var best = -1
+          var k
+          var n
+          var i
+          var bits
+          var numCL
+
+          while (numLL > 257 && !ll[numLL - 1]) {
+            numLL = numLL - 1
+          }
+          while (numD > 1 && !d[numD - 1]) {
+            numD = numD - 1
+          }
+
+          for (k = 0; k < 8; k++) {
+            n = hdrRle(
+              ll,
+              numLL,
+              d,
+              numD,
+              (k & 1) !== 0,
+              (k & 2) !== 0,
+              (k & 4) !== 0
+            )
+            for (i = 0; i < 19; i++) {
+              hdrFreq[i] = 0
+            }
+            for (i = 0; i < n; i++) {
+              hdrFreq[hdrSyms[i]] = hdrFreq[hdrSyms[i]] + 1
+            }
+            huffLengths(hdrFreq, 19, 7, hdrCL)
+            numCL = 19
+            while (numCL > 4 && !hdrCL[CL_ORDER[numCL - 1]]) {
+              numCL = numCL - 1
+            }
+            bits = 14 + numCL * 3
+            for (i = 0; i < 19; i++) {
+              bits = bits + hdrFreq[i] * (hdrCL[i] + CL_XBITS[i])
+            }
+            if (best < 0 || bits < best) {
+              best = bits
+              hdrBest.use16 = (k & 1) !== 0
+              hdrBest.use17 = (k & 2) !== 0
+              hdrBest.use18 = (k & 4) !== 0
+            }
+          }
+          return best
+        }
+
+        // the histograms of the symbols of a parse: literal/length and distance
+        function histogram(sLL, sD, from, to, fLL, fD) {
+          var i
+          var v
+
+          for (i = 0; i < 286; i++) {
+            fLL[i] = 0
+          }
+          for (i = 0; i < 30; i++) {
+            fD[i] = 0
+          }
+          for (i = from; i < to; i++) {
+            v = sLL[i]
+            if (sD[i]) {
+              fLL[LEN_SYM[v]] = fLL[LEN_SYM[v]] + 1
+              fD[DIST_SYM[sD[i]]] = fD[DIST_SYM[sD[i]]] + 1
+            } else {
+              fLL[v] = fLL[v] + 1
+            }
+          }
+          fLL[256] = 1
+        }
+
+        // the bits of the extra bits of a histogram
+        function extraBits(fLL, fD) {
+          var bits = 0
+          var s
+
+          for (s = 265; s < 285; s++) {
+            bits = bits + fLL[s] * LEN_EXTRA[s - 257]
+          }
+          for (s = 4; s < 30; s++) {
+            bits = bits + fD[s] * DIST_EXTRA[s]
+          }
+          return bits
+        }
+
+        // the bits of a dynamic block with these histograms (header included);
+        // the code lengths are left in lLL and lD
+        function dynamicBits(fLL, fD, lLL, lD) {
+          var bits = 3
+          var s
+
+          huffLengths(fLL, 286, 15, lLL)
+          huffLengths(fD, 30, 15, lD)
+          for (s = 0; s < 286; s++) {
+            bits = bits + fLL[s] * lLL[s]
+          }
+          for (s = 0; s < 30; s++) {
+            bits = bits + fD[s] * lD[s]
+          }
+          return bits + extraBits(fLL, fD) + headerBits(lLL, lD)
+        }
+
+        function fixedBits(fLL, fD) {
+          var bits = 3
+          var s
+
+          for (s = 0; s < 286; s++) {
+            bits = bits + fLL[s] * FIXED_LL[s]
+          }
+          for (s = 0; s < 30; s++) {
+            bits = bits + fD[s] * 5
+          }
+          return bits + extraBits(fLL, fD)
+        }
+
+        // -------------------------------------------------------------------------
+        // deflate: parses
+        // -------------------------------------------------------------------------
+
+        // A lazy parse of src[a..b) (the first parse, to split the blocks): one
+        // symbol per entry of sLL/sD (the byte, or the length and the distance).
+        function lazyParse(src, start, m, a, b, sLL, sD) {
+          var n = 0
+          var p = a
+          var l
+          var d
+          var k
+          var l2
+
+          while (p < b) {
+            k = m.off[p - start + 1]
+            if (k > m.off[p - start]) {
+              l = m.len[k - 1]
+              d = m.dist[k - 1]
+              if (l > b - p) {
+                l = b - p
+              }
+            } else {
+              l = 0
+              d = 0
+            }
+            if (l >= 3 && p + 1 < b) {
+              k = m.off[p - start + 2]
+              l2 = k > m.off[p - start + 1] ? m.len[k - 1] : 0
+              if (l2 > l + 1) {
+                l = 0
+              }
+            }
+            if (l >= 3) {
+              sLL[n] = l
+              sD[n] = d
+              p = p + l
+            } else {
+              sLL[n] = src[p]
+              sD[n] = 0
+              p = p + 1
+            }
+            n = n + 1
+          }
+          return n
+        }
+
+        var LN2 = Math.log(2)
+
+        // the cost in bits of each symbol, from a histogram (a symbol never seen
+        // costs as much as the rarest one)
+        function symbolCosts(f, count, costs) {
+          var total = 0
+          var i
+          var lt
+
+          for (i = 0; i < count; i++) {
+            total = total + f[i]
+          }
+          if (!total) {
+            total = 1
+          }
+          lt = Math.log(total) / LN2
+          for (i = 0; i < count; i++) {
+            costs[i] = f[i] ? lt - Math.log(f[i]) / LN2 : lt + 1
+          }
+        }
+
+        var costLL = new Float64Array(286)
+        var costDS = new Float64Array(30)
+        var costLen = new Float64Array(MAX_MATCH + 1)
+        var costDist = new Float64Array(WINDOW + 1)
+
+        function setCosts(fLL, fD) {
+          var l
+          var d
+
+          symbolCosts(fLL, 286, costLL)
+          symbolCosts(fD, 30, costDS)
+          for (l = 3; l <= MAX_MATCH; l++) {
+            costLen[l] = costLL[LEN_SYM[l]] + LEN_XBITS[l]
+          }
+          for (d = 1; d <= WINDOW; d++) {
+            costDist[d] = costDS[DIST_SYM[d]] + DIST_EXTRA[DIST_SYM[d]]
+          }
+        }
+
+        // The parse of src[a..b) of least cost for the current costs (a shortest
+        // path from the end): one symbol per entry of sLL/sD; returns their count.
+        var dpCost = new Float64Array(1)
+        var dpLen = new Uint16Array(1)
+        var dpDist = new Uint16Array(1)
+
+        function optimalParse(src, start, m, a, b, sLL, sD) {
+          var size = b - a
+          var p
+          var i
+          var c
+          var bl
+          var bd
+          var k
+          var k1
+          var prevLen
+          var len
+          var dc
+          var t
+          var l
+          var dist
+          var n
+
+          if (dpCost.length < size + 1) {
+            dpCost = new Float64Array(size + 1)
+            dpLen = new Uint16Array(size + 1)
+            dpDist = new Uint16Array(size + 1)
+          }
+          dpCost[size] = 0
+          for (p = b - 1; p >= a; p--) {
+            i = p - a
+            c = costLL[src[p]] + dpCost[i + 1]
+            bl = 1
+            bd = 0
+            k1 = m.off[p - start + 1]
+            prevLen = 2
+            for (k = m.off[p - start]; k < k1 && prevLen < b - p; k++) {
+              len = m.len[k]
+              if (len > b - p) {
+                len = b - p
+              }
+              dist = m.dist[k]
+              dc = costDist[dist]
+              for (l = prevLen + 1; l <= len; l++) {
+                t = costLen[l] + dc + dpCost[i + l]
+                if (t < c) {
+                  c = t
+                  bl = l
+                  bd = dist
+                }
+              }
+              prevLen = len
+            }
+            dpCost[i] = c
+            dpLen[i] = bl
+            dpDist[i] = bd
+          }
+
+          n = 0
+          p = a
+          while (p < b) {
+            i = p - a
+            if (dpLen[i] >= 3) {
+              sLL[n] = dpLen[i]
+              sD[n] = dpDist[i]
+              p = p + dpLen[i]
+            } else {
+              sLL[n] = src[p]
+              sD[n] = 0
+              p = p + 1
+            }
+            n = n + 1
+          }
+          return n
+        }
+
+        // -------------------------------------------------------------------------
+        // deflate: blocks
+        // -------------------------------------------------------------------------
+
+        var CHECK = 512 // symbols between two places where a block may end
+
+        // The places where the blocks of a parse end (indexes of symbols), from a
+        // recursive search of the split that saves the most bits.
+        function splitBlocks(sLL, sD, n) {
+          var marks = Math.ceil(n / CHECK)
+          var cumLL = new Int32Array((marks + 1) * 286)
+          var cumD = new Int32Array((marks + 1) * 30)
+          var fLL = new Int32Array(286)
+          var fD = new Int32Array(30)
+          var lLL = new Uint8Array(286)
+          var lD = new Uint8Array(30)
+          var ends = []
+          var i
+          var j
+          var v
+
+          // cumulative histograms at every mark
+          for (j = 0; j < marks; j++) {
+            for (i = 0; i < 286; i++) {
+              cumLL[(j + 1) * 286 + i] = cumLL[j * 286 + i]
+            }
+            for (i = 0; i < 30; i++) {
+              cumD[(j + 1) * 30 + i] = cumD[j * 30 + i]
+            }
+            for (i = j * CHECK; i < n && i < (j + 1) * CHECK; i++) {
+              v = sLL[i]
+              if (sD[i]) {
+                cumLL[(j + 1) * 286 + LEN_SYM[v]] =
+                  cumLL[(j + 1) * 286 + LEN_SYM[v]] + 1
+                cumD[(j + 1) * 30 + DIST_SYM[sD[i]]] =
+                  cumD[(j + 1) * 30 + DIST_SYM[sD[i]]] + 1
+              } else {
+                cumLL[(j + 1) * 286 + v] = cumLL[(j + 1) * 286 + v] + 1
+              }
+            }
+          }
+
+          function cost(m0, m1) {
+            var s
+
+            for (s = 0; s < 286; s++) {
+              fLL[s] = cumLL[m1 * 286 + s] - cumLL[m0 * 286 + s]
+            }
+            for (s = 0; s < 30; s++) {
+              fD[s] = cumD[m1 * 30 + s] - cumD[m0 * 30 + s]
+            }
+            fLL[256] = 1
+            return dynamicBits(fLL, fD, lLL, lD)
+          }
+
+          function split(m0, m1, whole) {
+            var best = -1
+            var bestCost = whole
+            var step = Math.max(1, Math.floor((m1 - m0) / 32))
+            var lo
+            var hi
+            var k
+            var c
+            var c0
+            var c1
+
+            if (m1 - m0 < 2) {
+              ends.push(m1)
+              return
+            }
+            for (k = m0 + step; k < m1; k = k + step) {
+              c = cost(m0, k) + cost(k, m1)
+              if (c < bestCost) {
+                bestCost = c
+                best = k
+              }
+            }
+            // then around the best one, mark by mark
+            if (best > 0 && step > 1) {
+              lo = Math.max(m0 + 1, best - step + 1)
+              hi = Math.min(m1 - 1, best + step - 1)
+              for (k = lo; k <= hi; k++) {
+                c = cost(m0, k) + cost(k, m1)
+                if (c < bestCost) {
+                  bestCost = c
+                  best = k
+                }
+              }
+            }
+            // a split must save more than the bits a block costs at least
+            if (best < 0 || bestCost > whole - 64) {
+              ends.push(m1)
+              return
+            }
+            c0 = cost(m0, best)
+            c1 = cost(best, m1)
+            split(m0, best, c0)
+            split(best, m1, c1)
+          }
+
+          split(0, marks, cost(0, marks))
+          for (i = 0; i < ends.length; i++) {
+            ends[i] = Math.min(ends[i] * CHECK, n)
+          }
+          return ends
+        }
+
+        // -------------------------------------------------------------------------
+        // deflate: the bits
+        // -------------------------------------------------------------------------
+
+        function BitWriter(size) {
+          this.buf = new Uint8Array(size > 1024 ? size : 1024)
+          this.pos = 0
+          this.bits = 0
+          this.count = 0
+        }
+
+        BitWriter.prototype.room = function (bytes) {
+          var grow
+
+          if (this.pos + bytes > this.buf.length) {
+            grow = new Uint8Array(Math.max(this.buf.length * 2, this.pos + bytes))
+            grow.set(this.buf.subarray(0, this.pos))
+            this.buf = grow
+          }
+        }
+
+        BitWriter.prototype.put = function (value, len) {
+          this.bits = this.bits | (value << this.count)
+          this.count = this.count + len
+          while (this.count >= 8) {
+            this.buf[this.pos] = this.bits & 255
+            this.pos = this.pos + 1
+            this.bits = this.bits >>> 8
+            this.count = this.count - 8
+          }
+        }
+
+        BitWriter.prototype.align = function () {
+          if (this.count > 0) {
+            this.buf[this.pos] = this.bits & 255
+            this.pos = this.pos + 1
+          }
+          this.bits = 0
+          this.count = 0
+        }
+
+        function putSymbols(w, sLL, sD, from, to, lLL, lD) {
+          // (all the lengths: the fixed code has 288, and the last two count)
+          var cLL = makeCodes(lLL, lLL.length)
+          var cD = makeCodes(lD, lD.length)
+          var i
+          var v
+          var s
+          var d
+
+          w.room((to - from) * 6 + 16)
+          for (i = from; i < to; i++) {
+            v = sLL[i]
+            d = sD[i]
+            if (d) {
+              s = LEN_SYM[v]
+              w.put(cLL[s], lLL[s])
+              if (LEN_XBITS[v]) {
+                w.put(LEN_XVAL[v], LEN_XBITS[v])
+              }
+              s = DIST_SYM[d]
+              w.put(cD[s], lD[s])
+              if (DIST_EXTRA[s]) {
+                w.put(d - DIST_BASE[s], DIST_EXTRA[s])
+              }
+            } else {
+              w.put(cLL[v], lLL[v])
+            }
+          }
+          w.put(cLL[256], lLL[256])
+        }
+
+        function putDynamic(w, sLL, sD, from, to, lLL, lD, last) {
+          var numLL = 286
+          var numD = 30
+          var n
+          var i
+          var numCL
+          var cCL
+
+          headerBits(lLL, lD)
+          while (numLL > 257 && !lLL[numLL - 1]) {
+            numLL = numLL - 1
+          }
+          while (numD > 1 && !lD[numD - 1]) {
+            numD = numD - 1
+          }
+          n = hdrRle(
+            lLL,
+            numLL,
+            lD,
+            numD,
+            hdrBest.use16,
+            hdrBest.use17,
+            hdrBest.use18
+          )
+          for (i = 0; i < 19; i++) {
+            hdrFreq[i] = 0
+          }
+          for (i = 0; i < n; i++) {
+            hdrFreq[hdrSyms[i]] = hdrFreq[hdrSyms[i]] + 1
+          }
+          huffLengths(hdrFreq, 19, 7, hdrCL)
+          numCL = 19
+          while (numCL > 4 && !hdrCL[CL_ORDER[numCL - 1]]) {
+            numCL = numCL - 1
+          }
+          cCL = makeCodes(hdrCL, 19)
+
+          w.room(n * 2 + 64)
+          w.put(last ? 1 : 0, 1)
+          w.put(2, 2)
+          w.put(numLL - 257, 5)
+          w.put(numD - 1, 5)
+          w.put(numCL - 4, 4)
+          for (i = 0; i < numCL; i++) {
+            w.put(hdrCL[CL_ORDER[i]], 3)
+          }
+          for (i = 0; i < n; i++) {
+            w.put(cCL[hdrSyms[i]], hdrCL[hdrSyms[i]])
+            if (hdrSyms[i] >= 16) {
+              w.put(hdrXtra[i], CL_XBITS[hdrSyms[i]])
+            }
+          }
+          putSymbols(w, sLL, sD, from, to, lLL, lD)
+        }
+
+        function putFixed(w, sLL, sD, from, to, last) {
+          w.room(8)
+          w.put(last ? 1 : 0, 1)
+          w.put(1, 2)
+          putSymbols(w, sLL, sD, from, to, FIXED_LL, FIXED_D)
+        }
+
+        function putStored(w, src, a, b, last) {
+          var len
+          var p = a
+
+          do {
+            len = b - p > 65535 ? 65535 : b - p
+            w.room(len + 8)
+            w.put(last && p + len === b ? 1 : 0, 1)
+            w.put(0, 2)
+            w.align()
+            w.buf[w.pos] = len & 255
+            w.buf[w.pos + 1] = len >> 8
+            w.buf[w.pos + 2] = ~len & 255
+            w.buf[w.pos + 3] = (~len >> 8) & 255
+            w.pos = w.pos + 4
+            w.buf.set(src.subarray(p, p + len), w.pos)
+            w.pos = w.pos + len
+            p = p + len
+          } while (p < b)
+        }
+
+        function storedBits(w, a, b) {
+          var blocks = Math.max(1, Math.ceil((b - a) / 65535))
+
+          // the first header may need up to 7 bits of padding, the others none
+          return blocks * 35 + ((8 - ((w.count + 3) & 7)) & 7) + (b - a) * 8
+        }
+
+        // -------------------------------------------------------------------------
+        // deflate
+        // -------------------------------------------------------------------------
+
+        // Deflates src[start..n) (src[0..start) is the dictionary, at most 32 KB of
+        // the data before) into a raw deflate stream. "last": the stream ends here
+        // (its last block is final); otherwise it ends with an empty stored block,
+        // on a byte, so the stream of the next piece can follow it. "level": the
+        // passes of the optimal parse and the depth of the search for matches.
+        function deflate(src, start, n, last, level) {
+          var passes = level > 0 ? level : 4
+          var maxChain = 64 * passes + 256
+          var w = new BitWriter(((n - start) >> 1) + 1024)
+          var size = n - start
+          var m
+          var sLL
+          var sD
+          var bLL
+          var bD
+          var count
+          var ends
+          var bounds
+          var p
+          var i
+          var j
+          var a
+          var b
+          var bestBits
+          var bestCount
+          var bits
+          var pass
+          var fLL = new Int32Array(286)
+          var fD = new Int32Array(30)
+          var lLL = new Uint8Array(286)
+          var lD = new Uint8Array(30)
+          var fixed
+          var stored
+
+          if (size === 0) {
+            if (last) {
+              putFixed(w, null, null, 0, 0, true)
+              w.align()
+            } else {
+              putStored(w, src, start, start, false)
+            }
+            return w.buf.subarray(0, w.pos)
+          }
+
+          m = findMatches(src, start, n, maxChain)
+          sLL = new Uint16Array(size)
+          sD = new Uint16Array(size)
+          bLL = new Uint16Array(size)
+          bD = new Uint16Array(size)
+
+          // the first parse, and the blocks it suggests (as places in the data)
+          count = lazyParse(src, start, m, start, n, sLL, sD)
+          ends = splitBlocks(sLL, sD, count)
+          bounds = [start]
+          p = start
+          j = 0
+          for (i = 0; i < count; i++) {
+            if (i === ends[j]) {
+              bounds.push(p)
+              j = j + 1
+            }
+            p = p + (sD[i] ? sLL[i] : 1)
+          }
+          bounds.push(n)
+
+          for (i = 0; i + 1 < bounds.length; i++) {
+            a = bounds[i]
+            b = bounds[i + 1]
+            if (a >= b) {
+              continue
+            }
+
+            // the costs of the first parse of this block, then the costs of each
+            // pass's own parse; the parse of fewest bits stays
+            count = lazyParse(src, start, m, a, b, sLL, sD)
+            histogram(sLL, sD, 0, count, fLL, fD)
+            bestBits = dynamicBits(fLL, fD, lLL, lD)
+            bestCount = count
+            bLL.set(sLL.subarray(0, count))
+            bD.set(sD.subarray(0, count))
+            for (pass = 0; pass < passes; pass++) {
+              setCosts(fLL, fD)
+              count = optimalParse(src, start, m, a, b, sLL, sD)
+              histogram(sLL, sD, 0, count, fLL, fD)
+              bits = dynamicBits(fLL, fD, lLL, lD)
+              if (bits < bestBits) {
+                bestBits = bits
+                bestCount = count
+                bLL.set(sLL.subarray(0, count))
+                bD.set(sD.subarray(0, count))
+              } else if (pass > 0) {
+                break
+              }
+            }
+
+            histogram(bLL, bD, 0, bestCount, fLL, fD)
+            bestBits = dynamicBits(fLL, fD, lLL, lD)
+            fixed = fixedBits(fLL, fD)
+            stored = storedBits(w, a, b)
+            if (stored <= bestBits && stored <= fixed) {
+              putStored(w, src, a, b, last && b === n)
+            } else if (fixed <= bestBits) {
+              putFixed(w, bLL, bD, 0, bestCount, last && b === n)
+            } else {
+              putDynamic(w, bLL, bD, 0, bestCount, lLL, lD, last && b === n)
+            }
+          }
+
+          if (!last) {
+            putStored(w, src, n, n, false)
+          }
+          w.align()
+          return w.buf.subarray(0, w.pos)
+        }
+
+        return { crc32: crc32, inflate: inflate, deflate: deflate }
+      }
+
+      // The files of the game that the JavaScript port never reads (found for the
+      // valve.zip of Counter-Strike 1.6): paths from the folder that holds valve/ and
+      // cstrike/, in lower case. A path that ends with "/" is a whole folder.
+      var CLEANER_REMOVE = [
+        "cstrike/botcampaignprofile.db",
+        "cstrike/classes/",
+        "cstrike/commandmenu.txt",
+        "cstrike/cs_office.wad",
+        "cstrike/cstraining.wad",
+        "cstrike/cstrike.ico",
+        "cstrike/de_airstrip.wad",
+        "cstrike/de_aztec.wad",
+        "cstrike/dlls/",
+        "cstrike/events/vehicle.sc",
+        "cstrike/game.icns",
+        "cstrike/game.ico",
+        "cstrike/game.tga",
+        "cstrike/gameserverconfig.vdf",
+        "cstrike/gfx/env/badlandsbk.tga",
+        "cstrike/gfx/env/badlandsdn.tga",
+        "cstrike/gfx/env/badlandsft.tga",
+        "cstrike/gfx/env/badlandslf.tga",
+        "cstrike/gfx/env/badlandsrt.tga",
+        "cstrike/gfx/env/badlandsup.tga",
+        "cstrike/gfx/env/de_stormbk.bmp",
+        "cstrike/gfx/env/de_stormdn.bmp",
+        "cstrike/gfx/env/de_stormft.bmp",
+        "cstrike/gfx/env/de_stormlf.bmp",
+        "cstrike/gfx/env/de_stormrt.bmp",
+        "cstrike/gfx/env/de_stormup.bmp",
+        "cstrike/gfx/env/drkgbk.tga",
+        "cstrike/gfx/env/drkgdn.tga",
+        "cstrike/gfx/env/drkgft.tga",
+        "cstrike/gfx/env/drkglf.tga",
+        "cstrike/gfx/env/drkgrt.tga",
+        "cstrike/gfx/env/drkgup.tga",
+        "cstrike/gfx/env/forestbk.tga",
+        "cstrike/gfx/env/forestdn.tga",
+        "cstrike/gfx/env/forestft.tga",
+        "cstrike/gfx/env/forestlf.tga",
+        "cstrike/gfx/env/forestrt.tga",
+        "cstrike/gfx/env/forestup.tga",
+        "cstrike/gfx/env/morningdewbk.bmp",
+        "cstrike/gfx/env/morningdewbk.pcx",
+        "cstrike/gfx/env/morningdewdn.bmp",
+        "cstrike/gfx/env/morningdewdn.pcx",
+        "cstrike/gfx/env/morningdewft.bmp",
+        "cstrike/gfx/env/morningdewft.pcx",
+        "cstrike/gfx/env/morningdewlf.bmp",
+        "cstrike/gfx/env/morningdewlf.pcx",
+        "cstrike/gfx/env/morningdewrt.bmp",
+        "cstrike/gfx/env/morningdewrt.pcx",
+        "cstrike/gfx/env/morningdewup.bmp",
+        "cstrike/gfx/env/morningdewup.pcx",
+        "cstrike/gfx/env/snowbk.tga",
+        "cstrike/gfx/env/snowdn.tga",
+        "cstrike/gfx/env/snowft.tga",
+        "cstrike/gfx/env/snowlf.tga",
+        "cstrike/gfx/env/snowrt.tga",
+        "cstrike/gfx/env/snowup.tga",
+        "cstrike/gfx/vgui/",
+        "cstrike/halflife-cs.fgd",
+        "cstrike/manual/",
+        "cstrike/maps/default.res",
+        "cstrike/models/arcticorange.mdl",
+        "cstrike/models/arcticoranget.mdl",
+        "cstrike/models/bag.mdl",
+        "cstrike/models/conveyor1.mdl",
+        "cstrike/models/conveyor2.mdl",
+        "cstrike/models/conveyor3.mdl",
+        "cstrike/models/conveyor_turn.mdl",
+        "cstrike/models/dummyguerilla.mdl",
+        "cstrike/models/fern.mdl",
+        "cstrike/models/grass.mdl",
+        "cstrike/models/grass_01.spr",
+        "cstrike/models/guerilla.mdl",
+        "cstrike/models/head.mdl",
+        "cstrike/models/lv_bottle.mdl",
+        "cstrike/models/p_m3super90.mdl",
+        "cstrike/models/pallet.mdl",
+        "cstrike/models/pallet_with_bags.mdl",
+        "cstrike/models/pallet_with_bags2.mdl",
+        "cstrike/models/pi_bush.mdl",
+        "cstrike/models/pi_tree1.mdl",
+        "cstrike/models/pi_tree2.mdl",
+        "cstrike/models/pi_tree3.mdl",
+        "cstrike/models/pi_twig.mdl",
+        "cstrike/models/player/remapped.bmp",
+        "cstrike/models/qloader.mdl",
+        "cstrike/models/qtruck.mdl",
+        "cstrike/models/support1.mdl",
+        "cstrike/models/support2.mdl",
+        "cstrike/models/support3.mdl",
+        "cstrike/models/truck.mdl",
+        "cstrike/models/v_knife_r.mdl",
+        "cstrike/models/v_shield_r.mdl",
+        "cstrike/n0th1ng.wad",
+        "cstrike/readme.txt",
+        "cstrike/resource/clientscheme.res",
+        "cstrike/resource/createmultiplayergamegameplaypage.res",
+        "cstrike/resource/createmultiplayergameserverpage.res",
+        "cstrike/resource/game_menu.tga",
+        "cstrike/resource/game_menu_mouseover.tga",
+        "cstrike/resource/gamemenu.res",
+        "cstrike/resource/logo_game.tga",
+        "cstrike/resource/menu_hl_no_icon.tga",
+        "cstrike/resource/optionssubmultiplayer.res",
+        "cstrike/resource/ui/",
+        "cstrike/server.cfg",
+        "cstrike/sound/ambience/arabmusic.wav",
+        "cstrike/sound/ambience/birds1.wav",
+        "cstrike/sound/ambience/birds2.wav",
+        "cstrike/sound/ambience/birds7.wav",
+        "cstrike/sound/ambience/chimes.wav",
+        "cstrike/sound/ambience/cicada3.wav",
+        "cstrike/sound/ambience/kajika.wav",
+        "cstrike/sound/ambience/lv1.wav",
+        "cstrike/sound/ambience/lv2.wav",
+        "cstrike/sound/ambience/lv3.wav",
+        "cstrike/sound/ambience/lv4.wav",
+        "cstrike/sound/ambience/lv5.wav",
+        "cstrike/sound/ambience/lv6.wav",
+        "cstrike/sound/ambience/lv_elvis.wav",
+        "cstrike/sound/ambience/lv_fruit1.wav",
+        "cstrike/sound/ambience/lv_fruit2.wav",
+        "cstrike/sound/ambience/lv_fruitwin.wav",
+        "cstrike/sound/ambience/lv_jubilee.wav",
+        "cstrike/sound/ambience/lv_neon.wav",
+        "cstrike/sound/ambience/ratchant.wav",
+        "cstrike/sound/ambience/rd_shipshorn.wav",
+        "cstrike/sound/ambience/rd_waves.wav",
+        "cstrike/sound/misc/cow.wav",
+        "cstrike/sound/misc/tick_tock_1b.wav",
+        "cstrike/sound/misc/tick_tock_2b.wav",
+        "cstrike/sound/misc/tick_tock_3b.wav",
+        "cstrike/sound/misc/tutordata.txt",
+        "cstrike/sound/plats/vehicle1.wav",
+        "cstrike/sound/plats/vehicle2.wav",
+        "cstrike/sound/plats/vehicle3.wav",
+        "cstrike/sound/plats/vehicle6.wav",
+        "cstrike/sound/plats/vehicle7.wav",
+        "cstrike/sound/plats/vehicle_brake1.wav",
+        "cstrike/sound/plats/vehicle_start1.wav",
+        "cstrike/sound/player/breathe1.wav",
+        "cstrike/sound/player/breathe2.wav",
+        "cstrike/sound/player/pl_fallpain1.wav",
+        "cstrike/sound/player/pl_jump1.wav",
+        "cstrike/sound/player/pl_jump2.wav",
+        "cstrike/sound/radio/bot/",
+        "cstrike/sound/radio/circleback.wav",
+        "cstrike/sound/radio/com_followcom.wav",
+        "cstrike/sound/radio/ct_imhit.wav",
+        "cstrike/sound/radio/ct_point.wav",
+        "cstrike/sound/radio/elim.wav",
+        "cstrike/sound/radio/flankthem.wav",
+        "cstrike/sound/radio/getout.wav",
+        "cstrike/sound/radio/go.wav",
+        "cstrike/sound/radio/hitassist.wav",
+        "cstrike/sound/radio/hosdown.wav",
+        "cstrike/sound/radio/matedown.wav",
+        "cstrike/sound/radio/meetme.wav",
+        "cstrike/sound/weapons/elite_twirl.wav",
+        "cstrike/sound/weapons/generic_shot_reload.wav",
+        "cstrike/sound/weapons/headshot2.wav",
+        "cstrike/spectatormenu.txt",
+        "cstrike/spectcammenu.txt",
+        "cstrike/sprites/640hud19.spr",
+        "cstrike/sprites/640hud20.spr",
+        "cstrike/sprites/c4.spr",
+        "cstrike/sprites/ch_sniper2.spr",
+        "cstrike/sprites/defuser.spr",
+        "cstrike/sprites/effects/rainsplash.spr",
+        "cstrike/sprites/effects/snowflake.spr",
+        "cstrike/sprites/grass_01.spr",
+        "cstrike/sprites/grass_03.spr",
+        "cstrike/sprites/ikgrass5.spr",
+        "cstrike/sprites/left.spr",
+        "cstrike/sprites/left2.spr",
+        "cstrike/sprites/muzzleflash4.spr",
+        "cstrike/sprites/observer.txt",
+        "cstrike/sprites/radar320.spr",
+        "cstrike/sprites/weapon_shield.txt",
+        "cstrike/steam.inf",
+        "cstrike/steam_appid.txt",
+        "cstrike/tempdecal.wad",
+        "cstrike/zbot_command.txt",
+        "valve/1024_textscheme.txt",
+        "valve/1152_textscheme.txt",
+        "valve/1280_textscheme.txt",
+        "valve/1600_textscheme.txt",
+        "valve/640_textscheme.txt",
+        "valve/800_textscheme.txt",
+        "valve/autoexec.cfg",
+        "valve/cached.wad",
+        "valve/cl_dlls/",
+        "valve/config.cfg",
+        "valve/credits.txt",
+        "valve/decals.wad",
+        "valve/default.cfg",
+        "valve/delta.lst",
+        "valve/events/crossbow1.sc",
+        "valve/events/crossbow2.sc",
+        "valve/events/crowbar.sc",
+        "valve/events/egon_fire.sc",
+        "valve/events/egon_stop.sc",
+        "valve/events/firehornet.sc",
+        "valve/events/gauss.sc",
+        "valve/events/gaussspin.sc",
+        "valve/events/glock1.sc",
+        "valve/events/glock2.sc",
+        "valve/events/mp5.sc",
+        "valve/events/mp52.sc",
+        "valve/events/python.sc",
+        "valve/events/rpg.sc",
+        "valve/events/shotgun1.sc",
+        "valve/events/shotgun2.sc",
+        "valve/events/snarkfire.sc",
+        "valve/events/tripfire.sc",
+        "valve/game.icns",
+        "valve/game.ico",
+        "valve/game.tga",
+        "valve/gameserverconfig.vdf",
+        "valve/gfx/colormap.lmp",
+        "valve/gfx/conback.lmp",
+        "valve/gfx/env/2desertbk.bmp",
+        "valve/gfx/env/2desertbk.tga",
+        "valve/gfx/env/2desertdn.bmp",
+        "valve/gfx/env/2desertdn.tga",
+        "valve/gfx/env/2desertft.bmp",
+        "valve/gfx/env/2desertft.tga",
+        "valve/gfx/env/2desertlf.bmp",
+        "valve/gfx/env/2desertlf.tga",
+        "valve/gfx/env/2desertrt.bmp",
+        "valve/gfx/env/2desertrt.tga",
+        "valve/gfx/env/2desertup.bmp",
+        "valve/gfx/env/2desertup.tga",
+        "valve/gfx/env/alien1bk.bmp",
+        "valve/gfx/env/alien1bk.tga",
+        "valve/gfx/env/alien1dn.bmp",
+        "valve/gfx/env/alien1dn.tga",
+        "valve/gfx/env/alien1ft.bmp",
+        "valve/gfx/env/alien1ft.tga",
+        "valve/gfx/env/alien1lf.bmp",
+        "valve/gfx/env/alien1lf.tga",
+        "valve/gfx/env/alien1rt.bmp",
+        "valve/gfx/env/alien1rt.tga",
+        "valve/gfx/env/alien1up.bmp",
+        "valve/gfx/env/alien1up.tga",
+        "valve/gfx/env/alien2bk.bmp",
+        "valve/gfx/env/alien2bk.tga",
+        "valve/gfx/env/alien2dn.bmp",
+        "valve/gfx/env/alien2dn.tga",
+        "valve/gfx/env/alien2ft.bmp",
+        "valve/gfx/env/alien2ft.tga",
+        "valve/gfx/env/alien2lf.bmp",
+        "valve/gfx/env/alien2lf.tga",
+        "valve/gfx/env/alien2rt.bmp",
+        "valve/gfx/env/alien2rt.tga",
+        "valve/gfx/env/alien2up.bmp",
+        "valve/gfx/env/alien2up.tga",
+        "valve/gfx/env/alien3bk.bmp",
+        "valve/gfx/env/alien3bk.tga",
+        "valve/gfx/env/alien3dn.bmp",
+        "valve/gfx/env/alien3dn.tga",
+        "valve/gfx/env/alien3ft.bmp",
+        "valve/gfx/env/alien3ft.tga",
+        "valve/gfx/env/alien3lf.bmp",
+        "valve/gfx/env/alien3lf.tga",
+        "valve/gfx/env/alien3rt.bmp",
+        "valve/gfx/env/alien3rt.tga",
+        "valve/gfx/env/alien3up.bmp",
+        "valve/gfx/env/alien3up.tga",
+        "valve/gfx/env/blackbk.bmp",
+        "valve/gfx/env/blackbk.tga",
+        "valve/gfx/env/blackdn.bmp",
+        "valve/gfx/env/blackdn.tga",
+        "valve/gfx/env/blackft.bmp",
+        "valve/gfx/env/blackft.tga",
+        "valve/gfx/env/blacklf.bmp",
+        "valve/gfx/env/blacklf.tga",
+        "valve/gfx/env/blackrt.bmp",
+        "valve/gfx/env/blackrt.tga",
+        "valve/gfx/env/blackup.bmp",
+        "valve/gfx/env/blackup.tga",
+        "valve/gfx/env/citybk.tga",
+        "valve/gfx/env/citydn.tga",
+        "valve/gfx/env/cityft.tga",
+        "valve/gfx/env/citylf.tga",
+        "valve/gfx/env/cityrt.tga",
+        "valve/gfx/env/cityup.tga",
+        "valve/gfx/env/cliffbk.bmp",
+        "valve/gfx/env/cliffdn.bmp",
+        "valve/gfx/env/cliffft.bmp",
+        "valve/gfx/env/clifflf.bmp",
+        "valve/gfx/env/cliffrt.bmp",
+        "valve/gfx/env/cliffup.bmp",
+        "valve/gfx/env/desertbk.bmp",
+        "valve/gfx/env/desertdn.bmp",
+        "valve/gfx/env/desertft.bmp",
+        "valve/gfx/env/desertlf.bmp",
+        "valve/gfx/env/desertrt.bmp",
+        "valve/gfx/env/desertup.bmp",
+        "valve/gfx/env/duskbk.bmp",
+        "valve/gfx/env/duskdn.bmp",
+        "valve/gfx/env/duskft.bmp",
+        "valve/gfx/env/dusklf.bmp",
+        "valve/gfx/env/duskrt.bmp",
+        "valve/gfx/env/duskup.bmp",
+        "valve/gfx/env/morningbk.bmp",
+        "valve/gfx/env/morningbk.tga",
+        "valve/gfx/env/morningdn.bmp",
+        "valve/gfx/env/morningdn.tga",
+        "valve/gfx/env/morningft.bmp",
+        "valve/gfx/env/morningft.tga",
+        "valve/gfx/env/morninglf.bmp",
+        "valve/gfx/env/morninglf.tga",
+        "valve/gfx/env/morningrt.bmp",
+        "valve/gfx/env/morningrt.tga",
+        "valve/gfx/env/morningup.bmp",
+        "valve/gfx/env/morningup.tga",
+        "valve/gfx/env/neb1bk.bmp",
+        "valve/gfx/env/neb1bk.tga",
+        "valve/gfx/env/neb1dn.bmp",
+        "valve/gfx/env/neb1dn.tga",
+        "valve/gfx/env/neb1ft.bmp",
+        "valve/gfx/env/neb1ft.tga",
+        "valve/gfx/env/neb1lf.bmp",
+        "valve/gfx/env/neb1lf.tga",
+        "valve/gfx/env/neb1rt.bmp",
+        "valve/gfx/env/neb1rt.tga",
+        "valve/gfx/env/neb1up.bmp",
+        "valve/gfx/env/neb1up.tga",
+        "valve/gfx/env/neb2bbk.tga",
+        "valve/gfx/env/neb2bdn.tga",
+        "valve/gfx/env/neb2bft.tga",
+        "valve/gfx/env/neb2blf.tga",
+        "valve/gfx/env/neb2brt.tga",
+        "valve/gfx/env/neb2bup.tga",
+        "valve/gfx/env/neb6bk.bmp",
+        "valve/gfx/env/neb6bk.tga",
+        "valve/gfx/env/neb6dn.bmp",
+        "valve/gfx/env/neb6dn.tga",
+        "valve/gfx/env/neb6ft.bmp",
+        "valve/gfx/env/neb6ft.tga",
+        "valve/gfx/env/neb6lf.bmp",
+        "valve/gfx/env/neb6lf.tga",
+        "valve/gfx/env/neb6rt.bmp",
+        "valve/gfx/env/neb6rt.tga",
+        "valve/gfx/env/neb6up.bmp",
+        "valve/gfx/env/neb6up.tga",
+        "valve/gfx/env/neb7bk.bmp",
+        "valve/gfx/env/neb7bk.tga",
+        "valve/gfx/env/neb7dn.bmp",
+        "valve/gfx/env/neb7dn.tga",
+        "valve/gfx/env/neb7ft.bmp",
+        "valve/gfx/env/neb7ft.tga",
+        "valve/gfx/env/neb7lf.bmp",
+        "valve/gfx/env/neb7lf.tga",
+        "valve/gfx/env/neb7rt.bmp",
+        "valve/gfx/env/neb7rt.tga",
+        "valve/gfx/env/neb7up.bmp",
+        "valve/gfx/env/neb7up.tga",
+        "valve/gfx/env/nightbk.bmp",
+        "valve/gfx/env/nightbk.tga",
+        "valve/gfx/env/nightdn.bmp",
+        "valve/gfx/env/nightdn.tga",
+        "valve/gfx/env/nightft.bmp",
+        "valve/gfx/env/nightft.tga",
+        "valve/gfx/env/nightlf.bmp",
+        "valve/gfx/env/nightlf.tga",
+        "valve/gfx/env/nightrt.bmp",
+        "valve/gfx/env/nightrt.tga",
+        "valve/gfx/env/nightup.bmp",
+        "valve/gfx/env/nightup.tga",
+        "valve/gfx/env/spacebk.tga",
+        "valve/gfx/env/spacedn.tga",
+        "valve/gfx/env/spaceft.tga",
+        "valve/gfx/env/spacelf.tga",
+        "valve/gfx/env/spacert.tga",
+        "valve/gfx/env/spaceup.tga",
+        "valve/gfx/env/xen10bk.tga",
+        "valve/gfx/env/xen10dn.tga",
+        "valve/gfx/env/xen10ft.tga",
+        "valve/gfx/env/xen10lf.tga",
+        "valve/gfx/env/xen10rt.tga",
+        "valve/gfx/env/xen10up.tga",
+        "valve/gfx/env/xen8bk.tga",
+        "valve/gfx/env/xen8dn.tga",
+        "valve/gfx/env/xen8ft.tga",
+        "valve/gfx/env/xen8lf.tga",
+        "valve/gfx/env/xen8rt.tga",
+        "valve/gfx/env/xen8up.tga",
+        "valve/gfx/env/xen9bk.bmp",
+        "valve/gfx/env/xen9bk.tga",
+        "valve/gfx/env/xen9dn.bmp",
+        "valve/gfx/env/xen9dn.tga",
+        "valve/gfx/env/xen9ft.bmp",
+        "valve/gfx/env/xen9ft.tga",
+        "valve/gfx/env/xen9lf.bmp",
+        "valve/gfx/env/xen9lf.tga",
+        "valve/gfx/env/xen9rt.bmp",
+        "valve/gfx/env/xen9rt.tga",
+        "valve/gfx/env/xen9up.bmp",
+        "valve/gfx/env/xen9up.tga",
+        "valve/gfx/lambda.bmp",
+        "valve/gfx/palette.bmp",
+        "valve/gfx/palette.lmp",
+        "valve/gfx/shell/",
+        "valve/gfx/vgui/1024_arrowdown.tga",
+        "valve/gfx/vgui/1024_arrowleft.tga",
+        "valve/gfx/vgui/1024_arrowright.tga",
+        "valve/gfx/vgui/1024_arrowup.tga",
+        "valve/gfx/vgui/1024_timer.tga",
+        "valve/gfx/vgui/1152_arrowdown.tga",
+        "valve/gfx/vgui/1152_arrowleft.tga",
+        "valve/gfx/vgui/1152_arrowright.tga",
+        "valve/gfx/vgui/1152_arrowup.tga",
+        "valve/gfx/vgui/1152_timer.tga",
+        "valve/gfx/vgui/1280_arrowdown.tga",
+        "valve/gfx/vgui/1280_arrowleft.tga",
+        "valve/gfx/vgui/1280_arrowright.tga",
+        "valve/gfx/vgui/1280_arrowup.tga",
+        "valve/gfx/vgui/1280_timer.tga",
+        "valve/gfx/vgui/1600_arrowdown.tga",
+        "valve/gfx/vgui/1600_arrowleft.tga",
+        "valve/gfx/vgui/1600_arrowright.tga",
+        "valve/gfx/vgui/1600_arrowup.tga",
+        "valve/gfx/vgui/1600_timer.tga",
+        "valve/gfx/vgui/1920_timer.tga",
+        "valve/gfx/vgui/640_arrowdown.tga",
+        "valve/gfx/vgui/640_arrowleft.tga",
+        "valve/gfx/vgui/640_arrowright.tga",
+        "valve/gfx/vgui/640_arrowup.tga",
+        "valve/gfx/vgui/640_banner.tga",
+        "valve/gfx/vgui/640_banner_small.tga",
+        "valve/gfx/vgui/640_scoreboardtracker.tga",
+        "valve/gfx/vgui/640_speaker1.tga",
+        "valve/gfx/vgui/640_speaker2.tga",
+        "valve/gfx/vgui/640_speaker3.tga",
+        "valve/gfx/vgui/640_speaker4.tga",
+        "valve/gfx/vgui/640_timer.tga",
+        "valve/gfx/vgui/640_unchecked.tga",
+        "valve/gfx/vgui/640_voiceblocked.tga",
+        "valve/gfx/vgui/800_arrowdown.tga",
+        "valve/gfx/vgui/800_arrowleft.tga",
+        "valve/gfx/vgui/800_arrowright.tga",
+        "valve/gfx/vgui/800_arrowup.tga",
+        "valve/gfx/vgui/800_timer.tga",
+        "valve/gfx/vgui/arrowdown.tga",
+        "valve/gfx/vgui/arrowup.tga",
+        "valve/gfx/vgui/checked.tga",
+        "valve/gfx/vgui/fonts/",
+        "valve/gfx/vgui/icntlk_ban.tga",
+        "valve/gfx/vgui/icntlk_nottalking.tga",
+        "valve/gfx/vgui/icntlk_squelch.tga",
+        "valve/gfx/vgui/icntlk_sv.tga",
+        "valve/gfx/vgui/icntlk_talking.tga",
+        "valve/gfx/vgui/mouse.tga",
+        "valve/gfx/vgui/unchecked.tga",
+        "valve/hw/",
+        "valve/listenserver.cfg",
+        "valve/mapcycle.txt",
+        "valve/maps/",
+        "valve/media/",
+        "valve/models/aflock.mdl",
+        "valve/models/agrunt.mdl",
+        "valve/models/agrunt01.mdl",
+        "valve/models/agruntt.mdl",
+        "valve/models/apache.mdl",
+        "valve/models/apachet.mdl",
+        "valve/models/archer.mdl",
+        "valve/models/baby_headcrab.mdl",
+        "valve/models/barnacle.mdl",
+        "valve/models/barnaclet.mdl",
+        "valve/models/barney.mdl",
+        "valve/models/barney01.mdl",
+        "valve/models/barney02.mdl",
+        "valve/models/barney03.mdl",
+        "valve/models/barneyt.mdl",
+        "valve/models/base.mdl",
+        "valve/models/big_mom.mdl",
+        "valve/models/big_momgibs.mdl",
+        "valve/models/big_momt.mdl",
+        "valve/models/big_rock.mdl",
+        "valve/models/bigrat.mdl",
+        "valve/models/bleachbones.mdl",
+        "valve/models/bm_leg.mdl",
+        "valve/models/bm_sack.mdl",
+        "valve/models/bm_shell.mdl",
+        "valve/models/boid.mdl",
+        "valve/models/bonegibs.mdl",
+        "valve/models/bookgibs.mdl",
+        "valve/models/breather.mdl",
+        "valve/models/bskull_template1.mdl",
+        "valve/models/bullsquid.mdl",
+        "valve/models/bullsquid01.mdl",
+        "valve/models/bullsquidt.mdl",
+        "valve/models/cactusgibs.mdl",
+        "valve/models/can.mdl",
+        "valve/models/catwalkgibs.mdl",
+        "valve/models/chromegibs.mdl",
+        "valve/models/chumtoad.mdl",
+        "valve/models/cindergibs_green.mdl",
+        "valve/models/cindergibs_yellow.mdl",
+        "valve/models/concrete_gibs.mdl",
+        "valve/models/concretegibs.mdl",
+        "valve/models/construction.mdl",
+        "valve/models/controller.mdl",
+        "valve/models/controllert.mdl",
+        "valve/models/crossbow_bolt.mdl",
+        "valve/models/crystal.mdl",
+        "valve/models/dead_osprey.mdl",
+        "valve/models/doctor.mdl",
+        "valve/models/filecabinet.mdl",
+        "valve/models/floater.mdl",
+        "valve/models/forklift.mdl",
+        "valve/models/friendly.mdl",
+        "valve/models/fungus(large).mdl",
+        "valve/models/fungus(large)t.mdl",
+        "valve/models/fungus(small).mdl",
+        "valve/models/fungus(small)t.mdl",
+        "valve/models/fungus.mdl",
+        "valve/models/fungust.mdl",
+        "valve/models/garbagegibs.mdl",
+        "valve/models/garg.mdl",
+        "valve/models/gargt.mdl",
+        "valve/models/gasbag.mdl",
+        "valve/models/gib_b_bone.mdl",
+        "valve/models/gib_b_gib.mdl",
+        "valve/models/gib_hgrunt.mdl",
+        "valve/models/gib_legbone.mdl",
+        "valve/models/gib_lung.mdl",
+        "valve/models/gib_skull.mdl",
+        "valve/models/gman.mdl",
+        "valve/models/gmant.mdl",
+        "valve/models/hair.mdl",
+        "valve/models/hairt.mdl",
+        "valve/models/hassassin.mdl",
+        "valve/models/hassassint.mdl",
+        "valve/models/hassault.mdl",
+        "valve/models/headcrab.mdl",
+        "valve/models/headcrabt.mdl",
+        "valve/models/hgrunt.mdl",
+        "valve/models/hgrunt01.mdl",
+        "valve/models/hgrunt02.mdl",
+        "valve/models/hgrunt03.mdl",
+        "valve/models/hgruntt.mdl",
+        "valve/models/holo.mdl",
+        "valve/models/hornet.mdl",
+        "valve/models/houndeye.mdl",
+        "valve/models/houndeyet.mdl",
+        "valve/models/hvr.mdl",
+        "valve/models/icky.mdl",
+        "valve/models/ickyt.mdl",
+        "valve/models/in_teleport.mdl",
+        "valve/models/islave.mdl",
+        "valve/models/islave01.mdl",
+        "valve/models/islave02.mdl",
+        "valve/models/islave_gibs1.mdl",
+        "valve/models/islavet.mdl",
+        "valve/models/kingpin.mdl",
+        "valve/models/leech.mdl",
+        "valve/models/light.mdl",
+        "valve/models/lightt.mdl",
+        "valve/models/loader.mdl",
+        "valve/models/mbarrel.mdl",
+        "valve/models/mechgibs.mdl",
+        "valve/models/med_crategibs.mdl",
+        "valve/models/metalgibs.mdl",
+        "valve/models/metalplategibs_dark.mdl",
+        "valve/models/mil_crate.mdl",
+        "valve/models/miniturret.mdl",
+        "valve/models/miniturrett.mdl",
+        "valve/models/nihilanth.mdl",
+        "valve/models/office_gibs.mdl",
+        "valve/models/osprey.mdl",
+        "valve/models/osprey_bodygibs.mdl",
+        "valve/models/osprey_enginegibs.mdl",
+        "valve/models/osprey_tailgibs.mdl",
+        "valve/models/ospreyt.mdl",
+        "valve/models/out_teleport.mdl",
+        "valve/models/p_357.mdl",
+        "valve/models/p_9mmar.mdl",
+        "valve/models/p_9mmhandgun.mdl",
+        "valve/models/p_crossbow.mdl",
+        "valve/models/p_crowbar.mdl",
+        "valve/models/p_egon.mdl",
+        "valve/models/p_gauss.mdl",
+        "valve/models/p_glock.mdl",
+        "valve/models/p_grenade.mdl",
+        "valve/models/p_hgun.mdl",
+        "valve/models/p_rpg.mdl",
+        "valve/models/p_satchel.mdl",
+        "valve/models/p_satchel_radio.mdl",
+        "valve/models/p_shotgun.mdl",
+        "valve/models/p_squeak.mdl",
+        "valve/models/p_tripmine.mdl",
+        "valve/models/pelvis.mdl",
+        "valve/models/pipe_bubbles.mdl",
+        "valve/models/player.mdl",
+        "valve/models/player/barney/",
+        "valve/models/player/gina/",
+        "valve/models/player/gman/",
+        "valve/models/player/helmet/",
+        "valve/models/player/hgrunt/",
+        "valve/models/player/recon/",
+        "valve/models/player/robo/",
+        "valve/models/player/scientist/",
+        "valve/models/player/zombie/",
+        "valve/models/playert.mdl",
+        "valve/models/protozoa.mdl",
+        "valve/models/rengine.mdl",
+        "valve/models/renginet.mdl",
+        "valve/models/ribcage.mdl",
+        "valve/models/riblet1.mdl",
+        "valve/models/rip.mdl",
+        "valve/models/roach.mdl",
+        "valve/models/rpgrocket.mdl",
+        "valve/models/sat_globe.mdl",
+        "valve/models/scigun.mdl",
+        "valve/models/sentry.mdl",
+        "valve/models/sentryt.mdl",
+        "valve/models/shell.mdl",
+        "valve/models/shrapnel.mdl",
+        "valve/models/snapbug.mdl",
+        "valve/models/sphere.mdl",
+        "valve/models/spiggot.mdl",
+        "valve/models/spit.mdl",
+        "valve/models/stealth.mdl",
+        "valve/models/stick.mdl",
+        "valve/models/stickygib.mdl",
+        "valve/models/stickygibpink.mdl",
+        "valve/models/stukabat.mdl",
+        "valve/models/tech_crategibs.mdl",
+        "valve/models/teleporter_blue_sprites.mdl",
+        "valve/models/teleporter_orange_rings.mdl",
+        "valve/models/tentacle2.mdl",
+        "valve/models/tentacle2t.mdl",
+        "valve/models/testsphere.mdl",
+        "valve/models/tree.mdl",
+        "valve/models/treet.mdl",
+        "valve/models/turret.mdl",
+        "valve/models/turrett.mdl",
+        "valve/models/uplant1.mdl",
+        "valve/models/uplant1t.mdl",
+        "valve/models/uplant2.mdl",
+        "valve/models/uplant2t.mdl",
+        "valve/models/uplant3.mdl",
+        "valve/models/uplant3t.mdl",
+        "valve/models/v_357.mdl",
+        "valve/models/v_9mmar.mdl",
+        "valve/models/v_9mmhandgun.mdl",
+        "valve/models/v_chub.mdl",
+        "valve/models/v_crossbow.mdl",
+        "valve/models/v_crowbar.mdl",
+        "valve/models/v_egon.mdl",
+        "valve/models/v_gauss.mdl",
+        "valve/models/v_grenade.mdl",
+        "valve/models/v_hgun.mdl",
+        "valve/models/v_rpg.mdl",
+        "valve/models/v_satchel.mdl",
+        "valve/models/v_satchel_radio.mdl",
+        "valve/models/v_shotgun.mdl",
+        "valve/models/v_squeak.mdl",
+        "valve/models/v_tripmine.mdl",
+        "valve/models/ventgibs.mdl",
+        "valve/models/w_357.mdl",
+        "valve/models/w_357ammo.mdl",
+        "valve/models/w_357ammobox.mdl",
+        "valve/models/w_357ammoboxt.mdl",
+        "valve/models/w_357ammot.mdl",
+        "valve/models/w_357t.mdl",
+        "valve/models/w_9mmar.mdl",
+        "valve/models/w_9mmarclip.mdl",
+        "valve/models/w_9mmarclipt.mdl",
+        "valve/models/w_9mmart.mdl",
+        "valve/models/w_9mmhandgun.mdl",
+        "valve/models/w_9mmhandgunt.mdl",
+        "valve/models/w_adrenaline.mdl",
+        "valve/models/w_adrenalinet.mdl",
+        "valve/models/w_argrenade.mdl",
+        "valve/models/w_argrenadet.mdl",
+        "valve/models/w_chainammo.mdl",
+        "valve/models/w_chainammot.mdl",
+        "valve/models/w_crossbow.mdl",
+        "valve/models/w_crossbow_clip.mdl",
+        "valve/models/w_crossbowt.mdl",
+        "valve/models/w_crowbar.mdl",
+        "valve/models/w_crowbart.mdl",
+        "valve/models/w_egon.mdl",
+        "valve/models/w_egont.mdl",
+        "valve/models/w_flare.mdl",
+        "valve/models/w_flaret.mdl",
+        "valve/models/w_gauss.mdl",
+        "valve/models/w_gaussammo.mdl",
+        "valve/models/w_gaussammot.mdl",
+        "valve/models/w_gausst.mdl",
+        "valve/models/w_grenade.mdl",
+        "valve/models/w_grenadet.mdl",
+        "valve/models/w_hgun.mdl",
+        "valve/models/w_hgunt.mdl",
+        "valve/models/w_isotopebox.mdl",
+        "valve/models/w_isotopeboxt.mdl",
+        "valve/models/w_medkit.mdl",
+        "valve/models/w_medkitt.mdl",
+        "valve/models/w_oxygen.mdl",
+        "valve/models/w_oxygent.mdl",
+        "valve/models/w_rad.mdl",
+        "valve/models/w_radt.mdl",
+        "valve/models/w_rpg.mdl",
+        "valve/models/w_rpgammo.mdl",
+        "valve/models/w_rpgammot.mdl",
+        "valve/models/w_rpgt.mdl",
+        "valve/models/w_satchel.mdl",
+        "valve/models/w_satchelt.mdl",
+        "valve/models/w_shotgun.mdl",
+        "valve/models/w_shotgunt.mdl",
+        "valve/models/w_shotshell.mdl",
+        "valve/models/w_shotshellt.mdl",
+        "valve/models/w_silencer.mdl",
+        "valve/models/w_silencert.mdl",
+        "valve/models/w_sqknest.mdl",
+        "valve/models/w_sqknestt.mdl",
+        "valve/models/w_squeak.mdl",
+        "valve/models/w_squeakt.mdl",
+        "valve/models/w_suit.mdl",
+        "valve/models/w_suitt.mdl",
+        "valve/models/webgibs.mdl",
+        "valve/models/wetfloorsign_gibs.mdl",
+        "valve/models/zombie.mdl",
+        "valve/models/zombie01.mdl",
+        "valve/models/zombie02.mdl",
+        "valve/models/zombie03.mdl",
+        "valve/models/zombiegibs1.mdl",
+        "valve/models/zombiet.mdl",
+        "valve/overviews/",
+        "valve/resource/background/",
+        "valve/resource/backgroundloadinglayout.txt",
+        "valve/resource/cdkeyentrydialog.res",
+        "valve/resource/changegamedialog.res",
+        "valve/resource/clientscheme.res",
+        "valve/resource/contentcontroldialog.res",
+        "valve/resource/createmultiplayergamegameplaypage.res",
+        "valve/resource/createmultiplayergameserverpage.res",
+        "valve/resource/demoeditdialog.res",
+        "valve/resource/demoeventsdialog.res",
+        "valve/resource/demoplayerdialog.res",
+        "valve/resource/demoplayerfiledialog.res",
+        "valve/resource/dialogoptionsingame.res",
+        "valve/resource/fake_microphone_meter.tga",
+        "valve/resource/game_menu.tga",
+        "valve/resource/game_menu_mouseover.tga",
+        "valve/resource/gamemenu.res",
+        "valve/resource/icon_blocked.tga",
+        "valve/resource/icon_end.tga",
+        "valve/resource/icon_faster.tga",
+        "valve/resource/icon_friend_indicator_scoreboard.tga",
+        "valve/resource/icon_hlicon1.tga",
+        "valve/resource/icon_hlicon2.tga",
+        "valve/resource/icon_load.tga",
+        "valve/resource/icon_pause.tga",
+        "valve/resource/icon_play.tga",
+        "valve/resource/icon_slower.tga",
+        "valve/resource/icon_start.tga",
+        "valve/resource/icon_stepb.tga",
+        "valve/resource/icon_stepf.tga",
+        "valve/resource/icon_stop.tga",
+        "valve/resource/icon_vac.tga",
+        "valve/resource/loadgamedialog.res",
+        "valve/resource/loadingdialog.res",
+        "valve/resource/loadingdialogconnectionlost.res",
+        "valve/resource/loadingdialogdualprogress.res",
+        "valve/resource/loadingdialogdualprogressvac.res",
+        "valve/resource/loadingdialogerror.res",
+        "valve/resource/loadingdialogerrorloggedinelsewhere.res",
+        "valve/resource/loadingdialogerrornosteamconnection.res",
+        "valve/resource/loadingdialogerrorvacbanned.res",
+        "valve/resource/loadingdialognobanner.res",
+        "valve/resource/loadingdialognobannersingle.res",
+        "valve/resource/loadingdialogvac.res",
+        "valve/resource/logo_game.tga",
+        "valve/resource/marlett.ttf",
+        "valve/resource/menu_hl_no_icon.tga",
+        "valve/resource/menu_hl_with_icon.tga",
+        "valve/resource/menu_steam_no_icon.tga",
+        "valve/resource/menu_steam_with_icon.tga",
+        "valve/resource/mic_meter_dead.tga",
+        "valve/resource/mic_meter_live.tga",
+        "valve/resource/multiplayeradvanceddialog.res",
+        "valve/resource/multiplayeradvancedpage.res",
+        "valve/resource/newgamedialog.res",
+        "valve/resource/optionssubadvanced.res",
+        "valve/resource/optionssubaudio.res",
+        "valve/resource/optionssubkeyboard.res",
+        "valve/resource/optionssubmouse.res",
+        "valve/resource/optionssubmultiplayer.res",
+        "valve/resource/optionssubvideo.res",
+        "valve/resource/optionssubvoice.res",
+        "valve/resource/playerlistdialog.res",
+        "valve/resource/refreshlogin.res",
+        "valve/resource/savegamedialog.res",
+        "valve/resource/steam_menu.tga",
+        "valve/resource/steam_menu_mouseover.tga",
+        "valve/resource/steampassworddialog.res",
+        "valve/resource/ui/",
+        "valve/resource/valvecdkeyentrydialog.res",
+        "valve/server.cfg",
+        "valve/skill.cfg",
+        "valve/sound/agrunt/",
+        "valve/sound/ambience/_comma.wav",
+        "valve/sound/ambience/alien_beacon.wav",
+        "valve/sound/ambience/alien_blipper.wav",
+        "valve/sound/ambience/alien_builder.wav",
+        "valve/sound/ambience/alien_chatter.wav",
+        "valve/sound/ambience/alien_creeper.wav",
+        "valve/sound/ambience/alien_cycletone.wav",
+        "valve/sound/ambience/alien_frantic.wav",
+        "valve/sound/ambience/alien_hollow.wav",
+        "valve/sound/ambience/alien_humongo.wav",
+        "valve/sound/ambience/alien_minddrill.wav",
+        "valve/sound/ambience/alien_powernode.wav",
+        "valve/sound/ambience/alien_purrmachine.wav",
+        "valve/sound/ambience/alien_squit.wav",
+        "valve/sound/ambience/alien_twow.wav",
+        "valve/sound/ambience/alien_zonerator.wav",
+        "valve/sound/ambience/aliencave1.wav",
+        "valve/sound/ambience/alienclicker1.wav",
+        "valve/sound/ambience/alienfazzle1.wav",
+        "valve/sound/ambience/alienflyby1.wav",
+        "valve/sound/ambience/alienlaser1.wav",
+        "valve/sound/ambience/alienvalve1.wav",
+        "valve/sound/ambience/alienvalve2.wav",
+        "valve/sound/ambience/alienvoices1.wav",
+        "valve/sound/ambience/alienwind1.wav",
+        "valve/sound/ambience/alienwind2.wav",
+        "valve/sound/ambience/bee1.wav",
+        "valve/sound/ambience/bee2.wav",
+        "valve/sound/ambience/biggun1.wav",
+        "valve/sound/ambience/biggun2.wav",
+        "valve/sound/ambience/biggun3.wav",
+        "valve/sound/ambience/bigwarning.wav",
+        "valve/sound/ambience/biotone.wav",
+        "valve/sound/ambience/breather.wav",
+        "valve/sound/ambience/burning2.wav",
+        "valve/sound/ambience/burning3.wav",
+        "valve/sound/ambience/computalk1.wav",
+        "valve/sound/ambience/crickets.wav",
+        "valve/sound/ambience/crtnoise.wav",
+        "valve/sound/ambience/deadsignal2.wav",
+        "valve/sound/ambience/des_wind1.wav",
+        "valve/sound/ambience/des_wind2.wav",
+        "valve/sound/ambience/des_wind3.wav",
+        "valve/sound/ambience/disgusting.wav",
+        "valve/sound/ambience/distantmortar1.wav",
+        "valve/sound/ambience/distantmortar2.wav",
+        "valve/sound/ambience/distantmortar3.wav",
+        "valve/sound/ambience/dronemachine1.wav",
+        "valve/sound/ambience/dronemachine2.wav",
+        "valve/sound/ambience/dronemachine3.wav",
+        "valve/sound/ambience/flameburst1.wav",
+        "valve/sound/ambience/goal_1.wav",
+        "valve/sound/ambience/hammer.wav",
+        "valve/sound/ambience/hawk1.wav",
+        "valve/sound/ambience/industrial1.wav",
+        "valve/sound/ambience/industrial2.wav",
+        "valve/sound/ambience/industrial3.wav",
+        "valve/sound/ambience/labdrone1.wav",
+        "valve/sound/ambience/labdrone2.wav",
+        "valve/sound/ambience/labgear.wav",
+        "valve/sound/ambience/labmoan.wav",
+        "valve/sound/ambience/littlemachine.wav",
+        "valve/sound/ambience/loader_hydra1.wav",
+        "valve/sound/ambience/loader_step1.wav",
+        "valve/sound/ambience/mgun_burst1.wav",
+        "valve/sound/ambience/mgun_burst2.wav",
+        "valve/sound/ambience/mgun_burst3.wav",
+        "valve/sound/ambience/mgun_burst4.wav",
+        "valve/sound/ambience/particle_suck1.wav",
+        "valve/sound/ambience/particle_suck2.wav",
+        "valve/sound/ambience/port_suckin1.wav",
+        "valve/sound/ambience/port_suckout1.wav",
+        "valve/sound/ambience/pounder.wav",
+        "valve/sound/ambience/pulsemachine.wav",
+        "valve/sound/ambience/pumper.wav",
+        "valve/sound/ambience/rifle1.wav",
+        "valve/sound/ambience/rifle2.wav",
+        "valve/sound/ambience/rocket_groan4.wav",
+        "valve/sound/ambience/rocket_steam1.wav",
+        "valve/sound/ambience/rocketflame1.wav",
+        "valve/sound/ambience/rocketrumble1.wav",
+        "valve/sound/ambience/rotormachine.wav",
+        "valve/sound/ambience/sandfall1.wav",
+        "valve/sound/ambience/sandfall2.wav",
+        "valve/sound/ambience/screammachine.wav",
+        "valve/sound/ambience/signalgear1.wav",
+        "valve/sound/ambience/signalgear2.wav",
+        "valve/sound/ambience/siren.wav",
+        "valve/sound/ambience/sparks.wav",
+        "valve/sound/ambience/squeeks1.wav",
+        "valve/sound/ambience/squeeks2.wav",
+        "valve/sound/ambience/squirm2.wav",
+        "valve/sound/ambience/squitch.wav",
+        "valve/sound/ambience/squitch2.wav",
+        "valve/sound/ambience/steamburst1.wav",
+        "valve/sound/ambience/steamjet1.wav",
+        "valve/sound/ambience/tankdrivein1.wav",
+        "valve/sound/ambience/tankdrivein2.wav",
+        "valve/sound/ambience/techamb1.wav",
+        "valve/sound/ambience/techamb2.wav",
+        "valve/sound/ambience/the_horror1.wav",
+        "valve/sound/ambience/the_horror2.wav",
+        "valve/sound/ambience/the_horror3.wav",
+        "valve/sound/ambience/the_horror4.wav",
+        "valve/sound/ambience/truck1.wav",
+        "valve/sound/ambience/truck2.wav",
+        "valve/sound/ambience/turretrot1.wav",
+        "valve/sound/ambience/turretrot2.wav",
+        "valve/sound/ambience/warn1.wav",
+        "valve/sound/ambience/warn2.wav",
+        "valve/sound/ambience/warn3.wav",
+        "valve/sound/ambience/waterfall1.wav",
+        "valve/sound/ambience/waterfall2.wav",
+        "valve/sound/ambience/waterfall3.wav",
+        "valve/sound/ambience/xtal_down1.wav",
+        "valve/sound/ambience/zapmachine.wav",
+        "valve/sound/ambience/zipmachine.wav",
+        "valve/sound/apache/ap_rotor1.wav",
+        "valve/sound/apache/ap_rotor2.wav",
+        "valve/sound/apache/ap_rotor3.wav",
+        "valve/sound/apache/ap_whine1.wav",
+        "valve/sound/aslave/",
+        "valve/sound/barnacle/",
+        "valve/sound/barney/",
+        "valve/sound/boid/",
+        "valve/sound/bullchicken/",
+        "valve/sound/buttons/button1.wav",
+        "valve/sound/buttons/button10.wav",
+        "valve/sound/buttons/button2.wav",
+        "valve/sound/buttons/button4.wav",
+        "valve/sound/buttons/button6.wav",
+        "valve/sound/buttons/button7.wav",
+        "valve/sound/buttons/lever1.wav",
+        "valve/sound/buttons/lever2.wav",
+        "valve/sound/buttons/lever3.wav",
+        "valve/sound/buttons/lever5.wav",
+        "valve/sound/common/bodydrop1.wav",
+        "valve/sound/common/bodydrop2.wav",
+        "valve/sound/common/menu1.wav",
+        "valve/sound/common/menu2.wav",
+        "valve/sound/common/menu3.wav",
+        "valve/sound/controller/",
+        "valve/sound/debris/beamstart1.wav",
+        "valve/sound/debris/beamstart10.wav",
+        "valve/sound/debris/beamstart11.wav",
+        "valve/sound/debris/beamstart14.wav",
+        "valve/sound/debris/beamstart15.wav",
+        "valve/sound/debris/beamstart2.wav",
+        "valve/sound/debris/beamstart3.wav",
+        "valve/sound/debris/beamstart4.wav",
+        "valve/sound/debris/beamstart5.wav",
+        "valve/sound/debris/beamstart6.wav",
+        "valve/sound/debris/beamstart7.wav",
+        "valve/sound/debris/beamstart8.wav",
+        "valve/sound/debris/beamstart9.wav",
+        "valve/sound/debris/bustcrate3.wav",
+        "valve/sound/debris/bustglass3.wav",
+        "valve/sound/debris/zap1.wav",
+        "valve/sound/debris/zap2.wav",
+        "valve/sound/debris/zap3.wav",
+        "valve/sound/debris/zap4.wav",
+        "valve/sound/debris/zap5.wav",
+        "valve/sound/debris/zap6.wav",
+        "valve/sound/debris/zap7.wav",
+        "valve/sound/debris/zap8.wav",
+        "valve/sound/doors/aliendoor1.wav",
+        "valve/sound/doors/aliendoor2.wav",
+        "valve/sound/doors/aliendoor3.wav",
+        "valve/sound/doors/aliendoor4.wav",
+        "valve/sound/doors/aliendoor5.wav",
+        "valve/sound/doors/doormove1.wav",
+        "valve/sound/doors/doormove3.wav",
+        "valve/sound/doors/doorstop2.wav",
+        "valve/sound/doors/doorstop7.wav",
+        "valve/sound/fans/",
+        "valve/sound/fvox/",
+        "valve/sound/garg/",
+        "valve/sound/gman/",
+        "valve/sound/gonarch/",
+        "valve/sound/hassault/",
+        "valve/sound/headcrab/",
+        "valve/sound/hgrunt/",
+        "valve/sound/holo/",
+        "valve/sound/hornet/",
+        "valve/sound/houndeye/",
+        "valve/sound/ichy/",
+        "valve/sound/items/9mmclip2.wav",
+        "valve/sound/items/airtank1.wav",
+        "valve/sound/items/ammopickup1.wav",
+        "valve/sound/items/clipinsert1.wav",
+        "valve/sound/items/guncock1.wav",
+        "valve/sound/items/gunpickup1.wav",
+        "valve/sound/items/gunpickup3.wav",
+        "valve/sound/items/gunpickup4.wav",
+        "valve/sound/items/medcharge4.wav",
+        "valve/sound/items/medshot4.wav",
+        "valve/sound/items/medshot5.wav",
+        "valve/sound/items/medshotno1.wav",
+        "valve/sound/items/smallmedkit1.wav",
+        "valve/sound/items/smallmedkit2.wav",
+        "valve/sound/items/suitcharge1.wav",
+        "valve/sound/items/suitchargeno1.wav",
+        "valve/sound/leech/",
+        "valve/sound/materials.txt",
+        "valve/sound/misc/",
+        "valve/sound/nihilanth/",
+        "valve/sound/plats/bigmove1.wav",
+        "valve/sound/plats/bigmove2.wav",
+        "valve/sound/plats/bigstop1.wav",
+        "valve/sound/plats/bigstop2.wav",
+        "valve/sound/plats/elevbell1.wav",
+        "valve/sound/plats/elevmove1.wav",
+        "valve/sound/plats/elevmove2.wav",
+        "valve/sound/plats/elevmove3.wav",
+        "valve/sound/plats/freightmove1.wav",
+        "valve/sound/plats/freightmove2.wav",
+        "valve/sound/plats/freightstop1.wav",
+        "valve/sound/plats/heavymove1.wav",
+        "valve/sound/plats/heavystop1.wav",
+        "valve/sound/plats/heavystop2.wav",
+        "valve/sound/plats/platmove1.wav",
+        "valve/sound/plats/platstop1.wav",
+        "valve/sound/plats/rackmove1.wav",
+        "valve/sound/plats/rackstop1.wav",
+        "valve/sound/plats/railmove1.wav",
+        "valve/sound/plats/railstop1.wav",
+        "valve/sound/plats/squeekmove1.wav",
+        "valve/sound/plats/squeekstop1.wav",
+        "valve/sound/plats/talkmove1.wav",
+        "valve/sound/plats/talkmove2.wav",
+        "valve/sound/plats/talkstop1.wav",
+        "valve/sound/plats/train1.wav",
+        "valve/sound/plats/train2.wav",
+        "valve/sound/plats/ttrain1.wav",
+        "valve/sound/plats/ttrain2.wav",
+        "valve/sound/plats/ttrain3.wav",
+        "valve/sound/plats/ttrain4.wav",
+        "valve/sound/plats/ttrain6.wav",
+        "valve/sound/plats/ttrain7.wav",
+        "valve/sound/player/breathe1.wav",
+        "valve/sound/player/breathe2.wav",
+        "valve/sound/player/heartbeat1.wav",
+        "valve/sound/player/pl_dirt1.wav",
+        "valve/sound/player/pl_dirt2.wav",
+        "valve/sound/player/pl_dirt3.wav",
+        "valve/sound/player/pl_dirt4.wav",
+        "valve/sound/player/pl_duct1.wav",
+        "valve/sound/player/pl_duct2.wav",
+        "valve/sound/player/pl_duct3.wav",
+        "valve/sound/player/pl_duct4.wav",
+        "valve/sound/player/pl_fallpain1.wav",
+        "valve/sound/player/pl_fallpain2.wav",
+        "valve/sound/player/pl_fallpain3.wav",
+        "valve/sound/player/pl_grate1.wav",
+        "valve/sound/player/pl_grate2.wav",
+        "valve/sound/player/pl_grate3.wav",
+        "valve/sound/player/pl_grate4.wav",
+        "valve/sound/player/pl_jump1.wav",
+        "valve/sound/player/pl_jump2.wav",
+        "valve/sound/player/pl_jumpland2.wav",
+        "valve/sound/player/pl_ladder1.wav",
+        "valve/sound/player/pl_ladder2.wav",
+        "valve/sound/player/pl_ladder3.wav",
+        "valve/sound/player/pl_ladder4.wav",
+        "valve/sound/player/pl_metal1.wav",
+        "valve/sound/player/pl_metal2.wav",
+        "valve/sound/player/pl_metal3.wav",
+        "valve/sound/player/pl_metal4.wav",
+        "valve/sound/player/pl_pain2.wav",
+        "valve/sound/player/pl_pain4.wav",
+        "valve/sound/player/pl_pain5.wav",
+        "valve/sound/player/pl_pain6.wav",
+        "valve/sound/player/pl_pain7.wav",
+        "valve/sound/player/pl_shell1.wav",
+        "valve/sound/player/pl_slosh1.wav",
+        "valve/sound/player/pl_slosh2.wav",
+        "valve/sound/player/pl_slosh3.wav",
+        "valve/sound/player/pl_slosh4.wav",
+        "valve/sound/player/pl_step1.wav",
+        "valve/sound/player/pl_step2.wav",
+        "valve/sound/player/pl_step3.wav",
+        "valve/sound/player/pl_step4.wav",
+        "valve/sound/player/pl_swim1.wav",
+        "valve/sound/player/pl_swim2.wav",
+        "valve/sound/player/pl_swim3.wav",
+        "valve/sound/player/pl_swim4.wav",
+        "valve/sound/player/pl_tile1.wav",
+        "valve/sound/player/pl_tile2.wav",
+        "valve/sound/player/pl_tile3.wav",
+        "valve/sound/player/pl_tile4.wav",
+        "valve/sound/player/pl_tile5.wav",
+        "valve/sound/player/pl_wade1.wav",
+        "valve/sound/player/pl_wade2.wav",
+        "valve/sound/player/pl_wade3.wav",
+        "valve/sound/player/pl_wade4.wav",
+        "valve/sound/player/sprayer.wav",
+        "valve/sound/roach/",
+        "valve/sound/scientist/",
+        "valve/sound/sentences.txt",
+        "valve/sound/squeek/",
+        "valve/sound/tentacle/",
+        "valve/sound/tride/",
+        "valve/sound/turret/",
+        "valve/sound/ui/",
+        "valve/sound/vox/",
+        "valve/sound/weapons/357_reload1.wav",
+        "valve/sound/weapons/357_shot1.wav",
+        "valve/sound/weapons/357_shot2.wav",
+        "valve/sound/weapons/cbar_hit1.wav",
+        "valve/sound/weapons/cbar_hit2.wav",
+        "valve/sound/weapons/cbar_hitbod1.wav",
+        "valve/sound/weapons/cbar_hitbod2.wav",
+        "valve/sound/weapons/cbar_hitbod3.wav",
+        "valve/sound/weapons/cbar_miss1.wav",
+        "valve/sound/weapons/dbarrel1.wav",
+        "valve/sound/weapons/dryfire1.wav",
+        "valve/sound/weapons/egon_off1.wav",
+        "valve/sound/weapons/egon_run3.wav",
+        "valve/sound/weapons/egon_windup2.wav",
+        "valve/sound/weapons/electro4.wav",
+        "valve/sound/weapons/electro5.wav",
+        "valve/sound/weapons/electro6.wav",
+        "valve/sound/weapons/g_bounce1.wav",
+        "valve/sound/weapons/g_bounce2.wav",
+        "valve/sound/weapons/g_bounce3.wav",
+        "valve/sound/weapons/g_bounce4.wav",
+        "valve/sound/weapons/g_bounce5.wav",
+        "valve/sound/weapons/gauss2.wav",
+        "valve/sound/weapons/glauncher.wav",
+        "valve/sound/weapons/glauncher2.wav",
+        "valve/sound/weapons/gren_cock1.wav",
+        "valve/sound/weapons/grenade_hit1.wav",
+        "valve/sound/weapons/grenade_hit2.wav",
+        "valve/sound/weapons/grenade_hit3.wav",
+        "valve/sound/weapons/hks1.wav",
+        "valve/sound/weapons/hks2.wav",
+        "valve/sound/weapons/hks3.wav",
+        "valve/sound/weapons/mine_activate.wav",
+        "valve/sound/weapons/mine_charge.wav",
+        "valve/sound/weapons/mine_deploy.wav",
+        "valve/sound/weapons/mortar.wav",
+        "valve/sound/weapons/mortarhit.wav",
+        "valve/sound/weapons/pl_gun1.wav",
+        "valve/sound/weapons/pl_gun2.wav",
+        "valve/sound/weapons/pl_gun3.wav",
+        "valve/sound/weapons/reload2.wav",
+        "valve/sound/weapons/rocket1.wav",
+        "valve/sound/weapons/rocketfire1.wav",
+        "valve/sound/weapons/sbarrel1.wav",
+        "valve/sound/weapons/scock1.wav",
+        "valve/sound/weapons/xbow_fire1.wav",
+        "valve/sound/weapons/xbow_fly1.wav",
+        "valve/sound/weapons/xbow_hit1.wav",
+        "valve/sound/weapons/xbow_hit2.wav",
+        "valve/sound/weapons/xbow_hitbod1.wav",
+        "valve/sound/weapons/xbow_hitbod2.wav",
+        "valve/sound/weapons/xbow_reload1.wav",
+        "valve/sound/x/",
+        "valve/sound/zombie/",
+        "valve/spectatormenu.txt",
+        "valve/spectcammenu.txt",
+        "valve/spraypaint.wad",
+        "valve/sprites/320_logo.spr",
+        "valve/sprites/320_pain.spr",
+        "valve/sprites/320_train.spr",
+        "valve/sprites/320hud1.spr",
+        "valve/sprites/320hud2.spr",
+        "valve/sprites/320hud3.spr",
+        "valve/sprites/320hud4.spr",
+        "valve/sprites/640_logo.spr",
+        "valve/sprites/640_train.spr",
+        "valve/sprites/640hud1.spr",
+        "valve/sprites/640hud2.spr",
+        "valve/sprites/640hud3.spr",
+        "valve/sprites/640hud4.spr",
+        "valve/sprites/640hud5.spr",
+        "valve/sprites/640hud6.spr",
+        "valve/sprites/640hud7.spr",
+        "valve/sprites/aexplo.spr",
+        "valve/sprites/agrunt1.spr",
+        "valve/sprites/arrow1.spr",
+        "valve/sprites/ballsmoke.spr",
+        "valve/sprites/bexplo.spr",
+        "valve/sprites/bhit.spr",
+        "valve/sprites/bigspit.spr",
+        "valve/sprites/blast.spr",
+        "valve/sprites/blooddrop.spr",
+        "valve/sprites/blueflare1.spr",
+        "valve/sprites/blueflare2.spr",
+        "valve/sprites/bluejet1.spr",
+        "valve/sprites/bm1.spr",
+        "valve/sprites/bolt1.spr",
+        "valve/sprites/cexplo.spr",
+        "valve/sprites/cnt1.spr",
+        "valve/sprites/d-tele1.spr",
+        "valve/sprites/dexplo.spr",
+        "valve/sprites/e-tele1.spr",
+        "valve/sprites/enter1.spr",
+        "valve/sprites/exit1.spr",
+        "valve/sprites/explode2.spr",
+        "valve/sprites/fire.spr",
+        "valve/sprites/flare3.spr",
+        "valve/sprites/flare4.spr",
+        "valve/sprites/flare5.spr",
+        "valve/sprites/flare6.spr",
+        "valve/sprites/gargeye1.spr",
+        "valve/sprites/gexplo.spr",
+        "valve/sprites/glow05.spr",
+        "valve/sprites/gwave1.spr",
+        "valve/sprites/hexplo.spr",
+        "valve/sprites/hotglow.spr",
+        "valve/sprites/hud.txt",
+        "valve/sprites/iflagblue.spr",
+        "valve/sprites/iflagred.spr",
+        "valve/sprites/iunknown.spr",
+        "valve/sprites/lgtning.spr",
+        "valve/sprites/logo.spr",
+        "valve/sprites/mommablob.spr",
+        "valve/sprites/mommaspit.spr",
+        "valve/sprites/mommaspout.spr",
+        "valve/sprites/moths.spr",
+        "valve/sprites/mushroom.spr",
+        "valve/sprites/muz1.spr",
+        "valve/sprites/muz2.spr",
+        "valve/sprites/muz3.spr",
+        "valve/sprites/muz4.spr",
+        "valve/sprites/muz5.spr",
+        "valve/sprites/muz6.spr",
+        "valve/sprites/muz7.spr",
+        "valve/sprites/muz8.spr",
+        "valve/sprites/muzzleflash.spr",
+        "valve/sprites/muzzleflash1.spr",
+        "valve/sprites/muzzleflash2.spr",
+        "valve/sprites/muzzleflash3.spr",
+        "valve/sprites/nhth1.spr",
+        "valve/sprites/oriented.spr",
+        "valve/sprites/plasma.spr",
+        "valve/sprites/poison.spr",
+        "valve/sprites/portal1.spr",
+        "valve/sprites/redflare1.spr",
+        "valve/sprites/redflare2.spr",
+        "valve/sprites/richo2.spr",
+        "valve/sprites/rjet1.spr",
+        "valve/sprites/rope.spr",
+        "valve/sprites/sdrip1.spr",
+        "valve/sprites/shockwave.spr",
+        "valve/sprites/small_logo.spr",
+        "valve/sprites/spark1.spr",
+        "valve/sprites/spotlight01.spr",
+        "valve/sprites/spotlight02.spr",
+        "valve/sprites/spotlight03.spr",
+        "valve/sprites/spotlight04.spr",
+        "valve/sprites/stmbal1.spr",
+        "valve/sprites/streak.spr",
+        "valve/sprites/tele1.spr",
+        "valve/sprites/tinyspit.spr",
+        "valve/sprites/vp_parallel.spr",
+        "valve/sprites/vp_parallel_oriented.spr",
+        "valve/sprites/wallpuff.spr",
+        "valve/sprites/wdrip2.spr",
+        "valve/sprites/weapon_357.txt",
+        "valve/sprites/weapon_9mmar.txt",
+        "valve/sprites/weapon_9mmhandgun.txt",
+        "valve/sprites/weapon_crossbow.txt",
+        "valve/sprites/weapon_crowbar.txt",
+        "valve/sprites/weapon_egon.txt",
+        "valve/sprites/weapon_gauss.txt",
+        "valve/sprites/weapon_handgrenade.txt",
+        "valve/sprites/weapon_hornetgun.txt",
+        "valve/sprites/weapon_question.txt",
+        "valve/sprites/weapon_rpg.txt",
+        "valve/sprites/weapon_satchel.txt",
+        "valve/sprites/weapon_shotgun.txt",
+        "valve/sprites/weapon_snark.txt",
+        "valve/sprites/weapon_tripmine.txt",
+        "valve/sprites/white.spr",
+        "valve/sprites/xbeam1.spr",
+        "valve/sprites/xbeam2.spr",
+        "valve/sprites/xbeam3.spr",
+        "valve/sprites/xbeam4.spr",
+        "valve/sprites/xbeam5.spr",
+        "valve/sprites/xenobeam.spr",
+        "valve/sprites/xfire.spr",
+        "valve/sprites/xfire2.spr",
+        "valve/sprites/xflare1.spr",
+        "valve/sprites/xflare2.spr",
+        "valve/sprites/xflare3.spr",
+        "valve/sprites/xsmoke3.spr",
+        "valve/sprites/xsmoke4.spr",
+        "valve/sprites/xspark1.spr",
+        "valve/sprites/xspark2.spr",
+        "valve/sprites/xspark3.spr",
+        "valve/sprites/xspark4.spr",
+        "valve/sprites/yelflare1.spr",
+        "valve/sprites/yelflare2.spr",
+        "valve/sprites/zbeam1.spr",
+        "valve/sprites/zbeam2.spr",
+        "valve/sprites/zbeam3.spr",
+        "valve/sprites/zbeam4.spr",
+        "valve/sprites/zbeam5.spr",
+        "valve/sprites/zbeam6.spr",
+        "valve/steam.inf",
+        "valve/steam_appid.txt",
+        "valve/steamcomm.lst",
+        "valve/titles.txt",
+        "valve/user.scr",
+        "valve/valvecomm.lst",
+        "valve/violence.cfg",
+      ]
+
+      var CLEANER_PASSES = 8 // passes of the optimal parse of each block
+      var CLEANER_PIECE = 1048576 // bytes of a file that one worker deflates
+      var CLEANER_DICT = 32768 // bytes before a piece that its matches may use
+      var CLEANER_WAITING = 134217728 // most bytes inflated and not yet deflated
+      var CLEANER_OUTPUT = "Counter Strike 1.6.zip" // the name of the new zip
+
+      var picker = document.getElementById("picker")
+      var cleanBtn = document.getElementById("clean")
+      var log = document.getElementById("log")
+      var dl = document.getElementById("download")
+
+      var cleanerCodec = CleanerCodec()
+      var cleanerFiles = Object.create(null)
+      var cleanerFolders = []
+
+      function cleanerInitList() {
+        var i
+        var path
+
+        for (i = 0; i < CLEANER_REMOVE.length; i++) {
+          path = CLEANER_REMOVE[i]
+          if (path.charAt(path.length - 1) === "/") {
+            cleanerFolders.push(path)
+          } else {
+            cleanerFiles[path] = true
+          }
+        }
+      }
+
+      // does the list remove this path (from the root of the game, in lower case)?
+      function cleanerIsRemoved(path) {
+        var i
+
+        if (cleanerFiles[path]) {
+          return true
+        }
+        for (i = 0; i < cleanerFolders.length; i++) {
+          if (path.slice(0, cleanerFolders[i].length) === cleanerFolders[i]) {
+            return true
+          }
+        }
+        return false
+      }
+
+      // ---------------------------------------------------------------------------
+      // the zip
+      // ---------------------------------------------------------------------------
+
+      function cleanerU16(b, o) {
+        return b[o] | (b[o + 1] << 8)
+      }
+
+      function cleanerU32(b, o) {
+        return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0
+      }
+
+      function cleanerPut16(b, o, v) {
+        b[o] = v & 255
+        b[o + 1] = (v >>> 8) & 255
+      }
+
+      function cleanerPut32(b, o, v) {
+        b[o] = v & 255
+        b[o + 1] = (v >>> 8) & 255
+        b[o + 2] = (v >>> 16) & 255
+        b[o + 3] = (v >>> 24) & 255
+      }
+
+      // the entries of the central directory, or null when this is not a zip the
+      // page can read (zip64 included: the port does not read it either)
+      function cleanerReadZip(zip) {
+        var entries = []
+        var eocd = -1
+        var count
+        var ofs
+        var i
+        var e
+        var nameLen
+        var chars
+        var k
+
+        for (i = zip.length - 22; i >= 0 && i >= zip.length - 22 - 65535; i--) {
+          if (cleanerU32(zip, i) === 0x06054b50) {
+            eocd = i
+            break
+          }
+        }
+        if (eocd < 0) {
+          return null
+        }
+
+        count = cleanerU16(zip, eocd + 10)
+        ofs = cleanerU32(zip, eocd + 16)
+        if (count === 0xffff || ofs === 0xffffffff) {
+          return null
+        }
+
+        for (i = 0; i < count; i++) {
+          if (ofs + 46 > zip.length || cleanerU32(zip, ofs) !== 0x02014b50) {
+            return null
+          }
+          nameLen = cleanerU16(zip, ofs + 28)
+          e = {
+            madeBy: cleanerU16(zip, ofs + 4),
+            flags: cleanerU16(zip, ofs + 8),
+            method: cleanerU16(zip, ofs + 10),
+            time: cleanerU16(zip, ofs + 12),
+            date: cleanerU16(zip, ofs + 14),
+            crc: cleanerU32(zip, ofs + 16),
+            csize: cleanerU32(zip, ofs + 20),
+            size: cleanerU32(zip, ofs + 24),
+            attrIn: cleanerU16(zip, ofs + 36),
+            attrEx: cleanerU32(zip, ofs + 38),
+            local: cleanerU32(zip, ofs + 42),
+            nameBytes: zip.subarray(ofs + 46, ofs + 46 + nameLen),
+            name: "",
+            isDir: false,
+            data: 0,
+            out: null,
+          }
+
+          // the names of the game are ASCII: one character per byte
+          chars = []
+          for (k = 0; k < nameLen; k++) {
+            chars.push(String.fromCharCode(e.nameBytes[k]))
+          }
+          e.name = chars.join("").replace(/\\/g, "/")
+          e.isDir = e.name.charAt(e.name.length - 1) === "/"
+
+          // where its data starts, after its local header
+          if (e.local + 30 > zip.length || cleanerU32(zip, e.local) !== 0x04034b50) {
+            return null
+          }
+          e.data =
+            e.local +
+            30 +
+            cleanerU16(zip, e.local + 26) +
+            cleanerU16(zip, e.local + 28)
+          if (e.data + e.csize > zip.length) {
+            return null
+          }
+
+          entries.push(e)
+          ofs =
+            ofs +
+            46 +
+            nameLen +
+            cleanerU16(zip, ofs + 30) +
+            cleanerU16(zip, ofs + 32)
+        }
+        return entries
+      }
+
+      // The folder that holds valve/ (as the port finds it: one that also holds
+      // cstrike/ first, then the nearest to the top of the zip), as a prefix of the
+      // names ("" or "folder/"), or null when the zip has no valve folder.
+      function cleanerRoot(entries) {
+        var cand = Object.create(null)
+        var prefix = null
+        var best = -1
+        var bestcs = false
+        var i
+        var j
+        var parts
+        var lower
+        var name
+        var c
+
+        for (i = 0; i < entries.length; i++) {
+          parts = entries[i].name.split("/").filter(function (part) {
+            return part !== ""
+          })
+          for (j = 0; j < parts.length; j++) {
+            if (j === parts.length - 1 && !entries[i].isDir) {
+              break
+            }
+            lower = parts[j].toLowerCase()
+            if (lower !== "valve" && lower !== "cstrike") {
+              continue
+            }
+            name = parts.slice(0, j).join("/")
+            if (!cand[name]) {
+              cand[name] = { depth: j, valve: false, cstrike: false }
+            }
+            if (lower === "valve") {
+              cand[name].valve = true
+            } else {
+              cand[name].cstrike = true
+            }
+          }
+        }
+
+        for (name in cand) {
+          c = cand[name]
+          if (!c.valve) {
+            continue
+          }
+          if (
+            best < 0 ||
+            (c.cstrike && !bestcs) ||
+            (c.cstrike === bestcs && c.depth < best)
+          ) {
+            prefix = name ? name + "/" : ""
+            best = c.depth
+            bestcs = c.cstrike
+          }
+        }
+        return prefix
+      }
+
+      // ---------------------------------------------------------------------------
+      // the workers
+      // ---------------------------------------------------------------------------
+
+      // the code of a worker: deflates the pieces it is given
+      function cleanerWorker() {
+        var codec = CleanerCodec()
+
+        self.addEventListener("message", function (event) {
+          var job = event.data
+          var src = new Uint8Array(job.src)
+          var out = codec.deflate(src, job.start, src.length, job.last, job.passes)
+          var copy = new Uint8Array(out.length)
+
+          copy.set(out)
+          self.postMessage({ id: job.id, out: copy.buffer }, [copy.buffer])
+        })
+      }
+
+      // ---------------------------------------------------------------------------
+      // cleaning
+      // ---------------------------------------------------------------------------
+
+      // Removes from the zip the files of the list, deflates again each file that
+      // stays (keeping its old data when that is smaller) and gives the new zip to
+      // "done" (a Blob, with the counts), or an error text.
+      function cleanerClean(name, zip, progress, done) {
+        var entries = cleanerReadZip(zip)
+        var root
+        var kept = []
+        var removed = 0
+        var removedBytes = 0
+        var used = Object.create(null)
+        var had = Object.create(null)
+        var workers = []
+        var idle = []
+        var queue = []
+        var pieces = Object.create(null)
+        var workerUrl = null
+        var nextId = 1
+        var nextFile = 0
+        var waiting = 0
+        var total = 0
+        var finished = 0
+        var left = 0
+        var over = false
+        var i
+        var e
+        var rel
+        var parts
+        var j
+        var dir
+
+        if (!entries) {
+          done(null, name + " is not a zip this page can read.")
+          return
+        }
+        root = cleanerRoot(entries)
+        if (root === null) {
+          done(null, name + " has no valve folder.")
+          return
+        }
+
+        // the files to remove, and the folders that keep a file
+        for (i = 0; i < entries.length; i++) {
+          e = entries[i]
+          if (e.isDir || e.name.slice(0, root.length) !== root) {
+            continue
+          }
+          rel = e.name.slice(root.length).toLowerCase()
+          parts = e.name.split("/")
+          e.out = cleanerIsRemoved(rel) ? "removed" : null
+          for (j = 1; j < parts.length; j++) {
+            dir = parts.slice(0, j).join("/") + "/"
+            had[dir] = true
+            if (!e.out) {
+              used[dir] = true
+            }
+          }
+        }
+
+        // a folder goes with its last file (an empty folder of the zip stays)
+        for (i = 0; i < entries.length; i++) {
+          e = entries[i]
+          if (e.out === "removed") {
+            removed = removed + 1
+            removedBytes = removedBytes + e.csize
+            continue
+          }
+          if (e.isDir && had[e.name] && !used[e.name]) {
+            removed = removed + 1
+            continue
+          }
+          e.out = null
+          kept.push(e)
+          total = total + e.size
+        }
+        left = kept.length
+
+        function startWorkers() {
+          var count = Math.max(
+            1,
+            Math.min(16, (navigator.hardwareConcurrency || 4) - 1)
+          )
+          var source =
+            CleanerCodec.toString() +
+            "\n" +
+            cleanerWorker.toString() +
+            "\ncleanerWorker()\n"
+          var k
+          var w
+
+          try {
+            workerUrl = URL.createObjectURL(
+              new Blob([source], { type: "text/javascript" })
+            )
+            for (k = 0; k < count; k++) {
+              w = new Worker(workerUrl)
+              w.addEventListener("message", onPiece)
+              w.addEventListener("error", onWorkerError)
+              workers.push(w)
+              idle.push(w)
+            }
+          } catch (err) {
+            // no workers (a browser that does not allow them from this page): the
+            // pieces are deflated here, one at a time
+            stopWorkers()
+          }
+        }
+
+        function stopWorkers() {
+          var k
+
+          for (k = 0; k < workers.length; k++) {
+            workers[k].terminate()
+          }
+          workers = []
+          idle = []
+          if (workerUrl) {
+            URL.revokeObjectURL(workerUrl)
+            workerUrl = null
+          }
+        }
+
+        // the data of an entry, inflated and checked; null when it is damaged
+        function inflated(entry) {
+          var raw = zip.subarray(entry.data, entry.data + entry.csize)
+          var data
+
+          if (entry.method === 8) {
+            data = new Uint8Array(entry.size)
+            if (!cleanerCodec.inflate(raw, 0, raw.length, data)) {
+              return null
+            }
+          } else if (raw.length === entry.size) {
+            data = raw
+          } else {
+            return null
+          }
+          if (cleanerCodec.crc32(data, 0, data.length) !== entry.crc) {
+            return null
+          }
+          return data
+        }
+
+        // an entry keeps its data as it is
+        function keepAsIs(entry) {
+          entry.out = {
+            method: entry.method,
+            flags: entry.flags & 0x0801,
+            bytes: zip.subarray(entry.data, entry.data + entry.csize),
+          }
+          fileDone(entry)
+        }
+
+        // an entry goes to the pieces that the workers deflate
+        function prepare(entry) {
+          var data
+          var count
+          var k
+          var s
+          var end
+          var from
+
+          if (
+            entry.isDir ||
+            entry.size === 0 ||
+            entry.flags & 1 ||
+            (entry.method !== 0 && entry.method !== 8)
+          ) {
+            keepAsIs(entry)
+            return
+          }
+          data = inflated(entry)
+          if (!data) {
+            keepAsIs(entry)
+            return
+          }
+
+          count = Math.ceil(entry.size / CLEANER_PIECE)
+          entry.pieces = []
+          entry.piecesLeft = count
+          entry.inflated = data
+          waiting = waiting + entry.size
+          for (k = 0; k < count; k++) {
+            s = k * CLEANER_PIECE
+            end = Math.min(s + CLEANER_PIECE, entry.size)
+            from = Math.max(0, s - CLEANER_DICT)
+            queue.push({
+              id: nextId,
+              entry: entry,
+              index: k,
+              // a copy (the Khronos typed arrays have no slice)
+              src: new Uint8Array(data.subarray(from, end)),
+              start: s - from,
+              last: end === entry.size,
+            })
+            nextId = nextId + 1
+          }
+        }
+
+        function dispatch(piece, w) {
+          pieces[piece.id] = piece
+          w.piece = piece
+          w.postMessage(
+            {
+              id: piece.id,
+              src: piece.src.buffer,
+              start: piece.start,
+              last: piece.last,
+              passes: CLEANER_PASSES,
+            },
+            [piece.src.buffer]
+          )
+          piece.src = null
+        }
+
+        function onPiece(event) {
+          var piece = pieces[event.data.id]
+
+          delete pieces[event.data.id]
+          this.piece = null
+          idle.push(this)
+          pieceDone(piece, new Uint8Array(event.data.out))
+          pump()
+        }
+
+        // the bytes a piece deflates again (after a worker failed)
+        function pieceSource(piece) {
+          return new Uint8Array(
+            piece.entry.inflated.subarray(
+              Math.max(0, piece.index * CLEANER_PIECE - CLEANER_DICT),
+              Math.min((piece.index + 1) * CLEANER_PIECE, piece.entry.size)
+            )
+          )
+        }
+
+        function onWorkerError(event) {
+          var piece = this.piece
+
+          // a worker that failed: its piece and the rest are deflated here
+          event.preventDefault()
+          if (piece) {
+            delete pieces[piece.id]
+            piece.src = pieceSource(piece)
+            queue.unshift(piece)
+          }
+          stopWorkersKeepPending()
+        }
+
+        // after an error: the pieces the other workers had go back to the queue
+        function stopWorkersKeepPending() {
+          var id
+          var piece
+
+          for (id in pieces) {
+            piece = pieces[id]
+            piece.src = pieceSource(piece)
+            queue.unshift(piece)
+            delete pieces[id]
+          }
+          stopWorkers()
+          setTimeout(pump, 0)
+        }
+
+        function pieceDone(piece, out) {
+          var entry = piece.entry
+          var size = 0
+          var bytes
+          var check
+          var ofs
+          var k
+          var old
+
+          entry.pieces[piece.index] = out
+          entry.piecesLeft = entry.piecesLeft - 1
+          if (entry.piecesLeft > 0) {
+            return
+          }
+
+          for (k = 0; k < entry.pieces.length; k++) {
+            size = size + entry.pieces[k].length
+          }
+          bytes = new Uint8Array(size)
+          ofs = 0
+          for (k = 0; k < entry.pieces.length; k++) {
+            bytes.set(entry.pieces[k], ofs)
+            ofs = ofs + entry.pieces[k].length
+          }
+          entry.pieces = null
+
+          // the new data must give the same bytes again
+          check = new Uint8Array(entry.size)
+          if (
+            !cleanerCodec.inflate(bytes, 0, bytes.length, check) ||
+            cleanerCodec.crc32(check, 0, check.length) !== entry.crc
+          ) {
+            bytes = null
+          }
+
+          // the smallest of: the new data, the old data, the file stored
+          old = zip.subarray(entry.data, entry.data + entry.csize)
+          // (flag 2: deflated with the most compression)
+          entry.out = { method: 8, flags: (entry.flags & 0x0800) | 2, bytes: bytes }
+          if (!bytes || old.length <= bytes.length) {
+            entry.out = {
+              method: entry.method,
+              flags: entry.flags & 0x0800,
+              bytes: old,
+            }
+          }
+          if (entry.size <= entry.out.bytes.length) {
+            entry.out = {
+              method: 0,
+              flags: entry.flags & 0x0800,
+              bytes: entry.inflated,
+            }
+          }
+          entry.inflated = null
+          waiting = waiting - entry.size
+          fileDone(entry)
+        }
+
+        function fileDone(entry) {
+          finished = finished + entry.size
+          left = left - 1
+          progress(total ? finished / total : 1)
+        }
+
+        // feeds the queue and the workers; the end when every file is done
+        function pump() {
+          var piece
+          var out
+
+          while (
+            nextFile < kept.length &&
+            waiting < CLEANER_WAITING &&
+            queue.length < 64
+          ) {
+            prepare(kept[nextFile])
+            nextFile = nextFile + 1
+          }
+          while (idle.length && queue.length) {
+            dispatch(queue.shift(), idle.pop())
+          }
+
+          if (!workers.length && queue.length) {
+            piece = queue.shift()
+            out = cleanerCodec.deflate(
+              piece.src,
+              piece.start,
+              piece.src.length,
+              piece.last,
+              CLEANER_PASSES
+            )
+            pieceDone(piece, new Uint8Array(out))
+            setTimeout(pump, 0)
+            return
+          }
+
+          if (left === 0 && !over) {
+            over = true
+            stopWorkers()
+            done(build(), null, {
+              removed: removed,
+              removedBytes: removedBytes,
+              kept: kept.length,
+            })
+          }
+        }
+
+        // the new zip: the local headers and the data, the central directory, its end
+        function build() {
+          var blobParts = []
+          var central = []
+          var offset = 0
+          var cdSize = 0
+          var k
+          var entry
+          var nameLen
+          var h
+          var c
+          var end
+
+          for (k = 0; k < kept.length; k++) {
+            entry = kept[k]
+            nameLen = entry.nameBytes.length
+
+            h = new Uint8Array(30 + nameLen)
+            cleanerPut32(h, 0, 0x04034b50)
+            cleanerPut16(h, 4, entry.out.method === 8 ? 20 : 10)
+            cleanerPut16(h, 6, entry.out.flags)
+            cleanerPut16(h, 8, entry.out.method)
+            cleanerPut16(h, 10, entry.time)
+            cleanerPut16(h, 12, entry.date)
+            cleanerPut32(h, 14, entry.crc)
+            cleanerPut32(h, 18, entry.out.bytes.length)
+            cleanerPut32(h, 22, entry.size)
+            cleanerPut16(h, 26, nameLen)
+            cleanerPut16(h, 28, 0)
+            h.set(entry.nameBytes, 30)
+
+            c = new Uint8Array(46 + nameLen)
+            cleanerPut32(c, 0, 0x02014b50)
+            cleanerPut16(c, 4, entry.madeBy)
+            c.set(h.subarray(4, 30), 6)
+            cleanerPut16(c, 32, 0)
+            cleanerPut16(c, 34, 0)
+            cleanerPut16(c, 36, entry.attrIn)
+            cleanerPut32(c, 38, entry.attrEx)
+            cleanerPut32(c, 42, offset)
+            c.set(entry.nameBytes, 46)
+
+            blobParts.push(h, entry.out.bytes)
+            central.push(c)
+            offset = offset + h.length + entry.out.bytes.length
+            cdSize = cdSize + c.length
+          }
+
+          end = new Uint8Array(22)
+          cleanerPut32(end, 0, 0x06054b50)
+          cleanerPut16(end, 8, kept.length)
+          cleanerPut16(end, 10, kept.length)
+          cleanerPut32(end, 12, cdSize)
+          cleanerPut32(end, 16, offset)
+
+          return new Blob(blobParts.concat(central, [end]), {
+            type: "application/zip",
+          })
+        }
+
+        progress(0)
+        startWorkers()
+        setTimeout(pump, 0)
+      }
+
+      // ---------------------------------------------------------------------------
+      // the page
+      // ---------------------------------------------------------------------------
+
+      var cleanerUrl = null
+
+      function cleanerMegabytes(bytes) {
+        return (bytes / 1000000).toFixed(1) + " MB"
+      }
+
+      function cleanerAppend(line) {
+        log.textContent = log.textContent + line + "\n"
+        log.scrollTop = log.scrollHeight
+      }
+
+      function cleanerReplaceLast(line) {
+        var parts = log.textContent.split("\n")
+
+        if (parts.length >= 2) {
+          parts[parts.length - 2] = line
+        } else {
+          parts[0] = line
+        }
+        log.textContent = parts.join("\n")
+        log.scrollTop = log.scrollHeight
+      }
+
+      cleanerInitList()
+
+      picker.addEventListener("change", function () {
+        var file = picker.files[0]
+
+        cleanBtn.disabled = !file
+        dl.style.display = "none"
+        log.textContent = file
+          ? file.name + " selected (" + cleanerMegabytes(file.size) + ").\n"
+          : ""
+      })
+
+      cleanBtn.addEventListener("click", function () {
+        var file = picker.files[0]
+        var filereader
+
+        if (!file) {
+          return
+        }
+
+        cleanBtn.disabled = true
+        picker.disabled = true
+        dl.style.display = "none"
+        log.textContent = ""
+
+        // the zip of the last run is no longer offered
+        if (cleanerUrl) {
+          URL.revokeObjectURL(cleanerUrl)
+          cleanerUrl = null
+        }
+
+        function finish(error) {
+          if (error) {
+            cleanerAppend("ERROR: " + error)
+          }
+          cleanBtn.disabled = false
+          picker.disabled = false
+        }
+
+        cleanerAppend(
+          "reading " + file.name + " 0% of " + cleanerMegabytes(file.size) + "..."
+        )
+
+        filereader = new FileReader()
+        filereader.addEventListener("progress", function (event) {
+          if (event.lengthComputable) {
+            cleanerReplaceLast(
+              "reading " +
+                file.name +
+                " " +
+                Math.round((event.loaded / event.total) * 100) +
+                "% of " +
+                cleanerMegabytes(event.total) +
+                " (" +
+                cleanerMegabytes(event.loaded) +
+                " read)..."
+            )
+          }
+        })
+        filereader.addEventListener("load", function () {
+          var zip = new Uint8Array(filereader.result)
+          var shown = 0
+
+          filereader = null
+          cleanerReplaceLast(
+            "reading " + file.name + ": " + cleanerMegabytes(file.size) + " read"
+          )
+          cleanerAppend("cleaning " + file.name + "... 0%")
+
+          cleanerClean(
+            file.name,
+            zip,
+            function (fraction) {
+              var percent = Math.floor(fraction * 100)
+
+              if (percent !== shown) {
+                shown = percent
+                cleanerReplaceLast("cleaning " + file.name + "... " + percent + "%")
+              }
+            },
+            function (blob, error, counts) {
+              if (!blob) {
+                cleanerReplaceLast("ERROR: " + error)
+                finish(null)
+                return
+              }
+              cleanerReplaceLast(
+                "cleaning " +
+                  file.name +
+                  ": " +
+                  counts.removed +
+                  " entries removed (" +
+                  cleanerMegabytes(counts.removedBytes) +
+                  "), " +
+                  counts.kept +
+                  " kept and compressed again"
+              )
+              cleanerAppend(
+                "done: " +
+                  blob.size.toLocaleString() +
+                  " bytes (" +
+                  cleanerMegabytes(blob.size) +
+                  ")"
+              )
+              cleanerUrl = URL.createObjectURL(blob)
+              dl.href = cleanerUrl
+              dl.download = CLEANER_OUTPUT
+              dl.textContent =
+                "↓ Download " +
+                CLEANER_OUTPUT +
+                " (" +
+                cleanerMegabytes(blob.size) +
+                ")"
+              dl.style.display = "inline-block"
+              finish(null)
+            }
+          )
+        })
+        filereader.addEventListener("error", function () {
+          filereader = null
+          finish(file.name + " could not be read.")
+        })
+        filereader.readAsArrayBuffer(file)
+      })
+    </script>
+  </body>
+</html>
