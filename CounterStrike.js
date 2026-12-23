@@ -22795,7 +22795,9 @@
     // the settings the user chose, made the way the game is set up, with
     // commands of the console. valve.rc runs autoexec.cfg, and cstrike/ is
     // searched before valve/ (the autoexec.cfg of valve/ only runs
-    // violence.cfg).
+    // violence.cfg). A zip with its own cstrike/autoexec.cfg (one that gives
+    // the name of its player, for example) runs that one instead, which must
+    // then give these settings too.
 
     var EXTRAS_PK3 = "extras.pk3" // its name in the root (Browser_Init)
 
@@ -22811,6 +22813,10 @@
           "// config.cfg, whose unbindall would undo the binds below; once run,",
           "// the engine does not run it again",
           "exec config.cfg",
+          "",
+          '// the name of the player (config.cfg sets "Shinji", for which',
+          "// Multiplayer asks for another name)",
+          'name "Player"',
           "",
           "// the bots do not talk: no chatter and no radio messages",
           'bot_chatter "off"',
@@ -63916,7 +63922,7 @@
 
     // exclude some default names, that may be set from engine or just come with config files
     // JS: the static table of UI::Names::CheckIsNameValid. "Player" is left
-    // out: it is the name the page gives (+name Player, main_browser.js), and
+    // out: it is the name the port gives (autoexec.cfg, extras.js), and
     // the user wants it kept, so that Multiplayer does not ask for a name
     // (UI_PlayerIntroduceDialog_Show) and Customize accepts it.
     var CheckIsNameValid_prohibitedNames = [
@@ -385350,10 +385356,12 @@
 
     // The command line (after the program name). -game cstrike: the game folder;
     // +_vgui_menus 0: the team and buy menus of the HUD (VGUI is not ported);
-    // +name, +hostname: the player and the server of the bots; the bot_ and mp_
-    // cvars: 9 bots of easy difficulty that join after the player and leave
-    // room for them, with balanced teams; +gl_check_errors 0: no glGetError
-    // after each call (slow in WebGL); +developer 0: no developer messages.
+    // +hostname: the server of the bots; the bot_ and mp_ cvars: 9 bots of easy
+    // difficulty that join after the player and leave room for them, with
+    // balanced teams; +gl_check_errors 0: no glGetError after each call (slow in
+    // WebGL); +developer 0: no developer messages. The name of the player is
+    // not here but in the autoexec.cfg of the port (extras.js): the command
+    // line runs after every config file, so a zip could not give its own.
     // -width 800 -height 600 -fullscreen: the menu and the game are drawn at
     // 800x600, the canvas stretched to the whole element of the page
     // (vid_browser.js); the old page gave -windowed, which would shrink the
@@ -385368,8 +385376,6 @@
       "-fullscreen",
       "+_vgui_menus",
       "0",
-      "+name",
-      "Player",
       "+hostname",
       "localhost",
       "+bot_quota",
