@@ -90,6 +90,39 @@
       var zipFileInput = document.getElementById("zipfile-input")
       var pleaseWait = document.querySelector(".pleasewait")
 
+      var wakeLock = null
+      var wakeLockEnabled = false
+
+      // keeps the screen on while the game runs (the Screen Wake Lock API,
+      // where the browser has it): the browser releases the lock when the page
+      // is hidden, and the page asks for it again when it shows
+      function startWakeLock() {
+        wakeLockEnabled = true
+        requestWakeLock()
+        document.addEventListener("visibilitychange", onVisibilityChange)
+      }
+
+      function requestWakeLock() {
+        if ("wakeLock" in navigator && wakeLockEnabled) {
+          navigator.wakeLock
+            .request("screen")
+            .then(function (wl) {
+              wakeLock = wl
+              wakeLock.addEventListener("release", function () {
+                wakeLock = null
+                requestWakeLock()
+              })
+            })
+            .catch(function () {})
+        }
+      }
+
+      function onVisibilityChange() {
+        if (document.visibilityState === "visible" && wakeLockEnabled) {
+          requestWakeLock()
+        }
+      }
+
       window.addEventListener("load", function () {
         if (window.top === window.self) {
           container.style.display = "block"
@@ -145,6 +178,7 @@
                 gameFile: gameFile,
                 cbStarted: function cbStarted() {
                   pleaseWait.style.display = "none"
+                  startWakeLock()
                 },
               })
             })
