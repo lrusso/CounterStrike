@@ -88270,7 +88270,9 @@
       // 	nat.Hide();
       // else nat.Show();
 
-      this.mapsList.SetRect(590, 230, -20, 465)
+      // JS: 456 high, not 465, at the user's request: at 800x600 the list then
+      // ends right below its last row (465 left 7 pixels of an empty row)
+      this.mapsList.SetRect(590, 230, -20, 456)
 
       this.hostName.SetRect(350, 260, 205, 32)
       this.maxClients.SetRect(350, 360, 205, 32)
@@ -88286,6 +88288,11 @@
       this.nat.UpdateCvar(true)
 
       CMenuBaseWindow.prototype.Show.call(this)
+
+      // JS: the list of maps starts at its first item each time the screen
+      // opens, at the user's request (C keeps the map picked before); after
+      // the Show of the window, which makes the list the first time
+      this.mapsList.SetCurrentIndex(0)
     }
 
     CMenuCreateGame.prototype.SaveCvars = function () {
