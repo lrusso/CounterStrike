@@ -16,8 +16,6 @@ A Counter Strike port designed for running in pure JavaScript pre-ECMAScript 201
 
 ## Based on the work of:
 
-https://github.com/modesage/cs1.6-browser
-
 https://github.com/FWGS/xash3d-fwgs
 
 https://github.com/Velaron/cs16-client
