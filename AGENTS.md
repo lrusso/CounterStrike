@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-22.
+Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-23.
 
 ## What this is
 
@@ -57,6 +57,15 @@ After the memory work:
 
 Cleaner (2026-12-22): the user asked for 10 agents to find the files of `valve.zip` the port never needs, and for a page that removes them from a zip and compresses the rest as much as possible: `Cleaner.htm`. 283.1 → 159.9 MB, with the same game (see "Cleaner.htm", and "Testing", "Cleaner").
 
+Memory, second round (2026-12-23): "The port works perfectly now, fast and smooth. Launch 20 agents to make the port use less RAM. Nothing must change for the user (except that the loading times may get shorter)." Each agent took one part: the WADs, the zip and memfs, studio models, the BSP, sound, images, the bots, entity states, client entities, server edicts, generic arrays, the module load, the WebGL layer, the GPU process, the garbage of the loads, the garbage while playing, text, movement and weapons, the network, Chrome's own memory. 18 patches were joined (text gave nothing; the WebGL layer's 0.24 MB was left out, as it changed the same code as the GPU agent). On de_dust2 with 9 bots (Mac M4 Pro, real GPU, the Cleaner's zip), the tab without a forced collection:
+
+- 376–394 → 323 MB at the menu, 521–523 → 452–460 MB in the game, and 506 → 418 MB as the mean of 60 s of play;
+- after a forced collection, 332 → 288 MB and 451 → 382 MB;
+- the GPU process has 16 MB less of textures in the game;
+- all the processes of Chrome: 747–765 → 696–699 MB at the menu, 1055 → 906–972 MB in the game.
+
+The most came from the WebGL layer: a new `subarray` per batch, which Chrome kept until a full collection (about 60 MB while playing). After it: the menu without per-frame garbage (about 50 MB after 20 s at the menu), the WADs without the mip levels no one reads (23 MB), studio models without copies (12 MB), the network buffers (14 MB). The frames, the start, the loads and the one violation (`CWorld::Precache`, 122 ms) stayed the same. The deterministic run gives the same packets and state, and the pixels of 120 frames of play and 5 menu screens are the same. See `PORTING.md`, "Memory" (the list of changes, the rules for new code, what was left out), "Structs", "Files" and "Browser".
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
@@ -73,7 +82,7 @@ Cleaner (2026-12-22): the user asked for 10 agents to find the files of `valve.z
 
 ## Files of the user that are read only
 
-- `~/Downloads/valve.zip`: the game data for the tests (283 MB, 5423 files, `valve/` and `cstrike/` at its root; `cstrike` has 25 maps, their `.nav` files and `BotProfile.db`). "Don't modify it." Never copy it into the project, never change it.
+- `~/Downloads/Counter Strike.zip`: the game data for the tests (160 MB, 1,217 entries, `valve/` and `cstrike/` at its root; `cstrike` has 25 maps, their `.nav` files and `BotProfile.db`): the output of `Cleaner.htm` from `valve.zip`, plus the user's own `cstrike/autoexec.cfg` (the port's settings and his name, 2026-12-23). Read only: never copy it into the project, never change it unless the user asks. The user deleted `valve.zip` (283 MB, 5423 files) on 2026-12-22; it is named in this file where it was used. `tools/chrome.js` still defaults to `~/Downloads/valve.zip`: give it `--zip`. The digests of the deterministic run in this file and in `PORTING.md` were taken on the zip without that `autoexec.cfg`; compare two versions of the code on the same zip.
 - The C sources: `~/Downloads/GitHub/xash3d-fwgs`, `~/Downloads/GitHub/cs16-client` (with its submodules), `~/Downloads/GitHub/ReGameDLL_CS` (a second copy, not used: the submodule is the one ported). Read them, never write to them.
 - `~/Downloads/GitHub/DoomJS`: the user's Doom port, the model of this one (its `AGENTS.md` and `PORTING.md`); its `tools/` has the originals of `prettier.js`, `eslint.js` and `es5only.js`. Read only: never run Prettier `fix` or anything that writes there.
 - `~/emsdk`: never touch it.
@@ -161,6 +170,7 @@ Each module is a function after a line `//#### MODULE <name> ###...`. A section 
   setinfo "_ah" "0"
   ```
   The `exec config.cfg` comes first because of the order in which xash runs the scripts: `valve.rc` (from the zip) runs `language.cfg`, `joystick.cfg`, `autoexec.cfg` and `stuffcmds`; only then does the engine run `config.cfg`, unless an `exec config.cfg` already ran (`host.config_executed`). The zip's `cstrike/config.cfg` starts with `unbindall` and binds C to `radio3`, so it would undo the binds of `autoexec.cfg` if it ran after it. Command line `+` arguments run last (`stuffcmds`). `valve/autoexec.cfg` of the zip is not run (`cstrike/` is searched first).
+  - A setting added here does not reach the user's own zip, which has its own `autoexec.cfg`: tell the user, or add it there when the user asks.
   - The name of the player is set here, after `exec config.cfg` (whose "Shinji" makes Multiplayer ask for a name), and not on the command line (it was `+name Player` until 2026-12-23): the command line runs after every config file, so a zip could not give its own name. A zip with its own `cstrike/autoexec.cfg` runs that one instead of the port's, and must then give the port's settings too: the user's own copy of the zip has one with his name (2026-12-23).
   - A new setting the user asks for is one more line here (with a comment), and one more item in `PORTING.md`, "Files". Check the cvar's name and values in the C source (`bot_chatter` takes `off`, `radio`, `minimal`, `normal`).
 
@@ -262,6 +272,7 @@ Asked whether to fix them as in DoomJS (an `// eslint-disable-next-line no-unuse
 - Measure the real page with the real GPU at three points (page loaded, menu + 4 s, in game + 10 s): `Runtime.getHeapUsage` (`usedSize`, and `backingStorageSize` for the `ArrayBuffer`s) and the footprint of the renderer and GPU processes (`footprint -p PID` on the Mac). Measure after `HeapProfiler.collectGarbage` and without it (the player sees the second); Chrome keeps freed `ArrayBuffer` pages for a while (up to 1/8 of what it holds), so the footprint moves by about 15 MB from run to run.
 - A deterministic run proves a change keeps the results: the clock advancing 1/60 s per `requestAnimationFrame`, `Date` and `Math.random` fixed, the player joining the CTs, `map cs_italy` at frame 1500; it records every loopback packet (`NET_SendLoopPacket`), every console line and a dump of the client and server state at the end. Two runs of the same code give the same digests.
 - The session of the memory work had these in its scratchpad (`mem/mem.js` with `NOGC=1`, `TRACE=1`, `STOP=menu`, `MENUCLICKS`; `mem/B8/tools/det.js` and `load.js`; `mem/INT/` with the integration, `compose.js` and `verify.js`); a reboot clears it.
+- The second round (2026-12-23) had its tools in the scratchpad (`ram2/`: `mem.js` with `DUMP=1` for Chrome's memory-infra dumps of every process, `viol.js`, `dettools/det.js` and `state.js`, `slot.js` to run at most 4 Chromes at once, `fmtcheck.js` and `lintcmp.js` for Prettier and new ESLint problems, each agent's `R<nn>/` with its tools, and the integration in `INT/`; a reboot clears it). Tools that pick a random DevTools port collide when several run at once (one run connected to another agent's Chrome): give Chrome `--remote-debugging-port=0` and read the port from `DevToolsActivePort` in its profile. A state dump must pad the arrays made at first use as base has them (zero structs), or its digest differs.
 - Chrome's "[Violation]" messages (a task over 50 ms; an event handler over 150 ms): `Log.enable` and `Log.startViolationsReport` (`config: [{ name: "longTask", threshold: 50 }, ...]`) send them to the DevTools protocol as `Log.entryAdded` with `source` "violation". The session of the long tasks used `viol.js` in its scratchpad (`viol/`): the real page with the real GPU, the zip, Multiplayer > LAN game > de_dust2 > OK, the CTs, 8 s of play; it printed the violations, and with the profiler on (`PROF=1`) every stretch of JS over 50 ms with its functions. Its profile joins tasks that follow each other with no idle time: trust Chrome's messages for what a task is. Measure the messages with the profiler off (`PROF=0`).
 
 ### Cleaner

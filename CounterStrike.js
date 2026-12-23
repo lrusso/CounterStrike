@@ -46,8 +46,24 @@
   // The libraries (the DLLs of the C build), each one a function of this file
   // (CS_filesystem... after a "//#### MODULE" line) that makes the module and
   // returns its exports: filesystem, ref, menu, client, server, engine. Filled
-  // at the end of the file, before the engine starts.
+  // at the end of the file, before the engine starts (CS_LibraryOnce).
   var CS_LIBRARIES = {}
+
+  // CS_LibraryOnce(factory): the function of a library in CS_LIBRARIES. Its
+  // first call makes the module; the next ones give the same exports, as the
+  // static build of C (lib_static.c) gives the same table at every load. The
+  // engine loads each library once: so the factory, whose code stayed alive
+  // for nothing (0.7 MB for the six), is freed once it ran.
+  function CS_LibraryOnce(factory) {
+    var exports = null
+    return function () {
+      if (factory) {
+        exports = factory()
+        factory = null
+      }
+      return exports
+    }
+  }
 
   // CS_GetLibrary(name): the factory of the library that a C library name
   // stands for, or null. The engine loads the C libraries by file name
@@ -1039,11 +1055,18 @@
   // inheritance is set up when the module is made: each file calls
   // Q_declareClass(DLL_CLASSES, Derived, Base) at its top level, and the
   // module calls Q_linkClasses(DLL_CLASSES) at its end (the line before
-  // its return). Q_linkClasses then copies to every derived prototype the
-  // methods of its base that it does not define itself, bases first. So a
-  // method of a derived class always wins (every C++ method behaves as a
-  // virtual one), and Base.prototype.Method.call(this, ...) calls the method of
-  // the base class (C++ Base::Method()).
+  // its return). Q_linkClasses then gives every derived class, bases first, a
+  // new prototype that has the methods the class defines itself, and the
+  // prototype of its base as its own prototype. So a method of a derived class
+  // always wins (every C++ method behaves as a virtual one), the others are
+  // found on its bases, and Base.prototype.Method.call(this, ...) calls the
+  // method of the base class (C++ Base::Method()).
+  //
+  // The objects of the classes that a module makes while it loads (its
+  // statics: the HUD and the weapons of the client...) keep the prototype they
+  // were made with: Q_linkClasses copies to it the methods of its bases that
+  // the class does not define, bases first. The old prototypes that no object
+  // kept are freed: a copy on every prototype was 36,000 properties more.
 
   function Q_declareClass(list, Derived, Base) {
     Derived.q_base = Base || null
@@ -1052,26 +1075,52 @@
 
   function Q_linkClasses(list) {
     var linked = []
+    var olds = [] // the prototype each class of linked was made with
+    var i
     function link(cls) {
+      var base = cls.q_base
+      var old = cls.prototype
+      var bold
+      var proto
+      var names
+      var j
+      var k
       if (linked.indexOf(cls) >= 0) {
         return
       }
-      var base = cls.q_base
       if (base) {
         link(base)
-        var proto = base.prototype
-        for (var k in proto) {
-          if (
-            Object.prototype.hasOwnProperty.call(proto, k) &&
-            !Object.prototype.hasOwnProperty.call(cls.prototype, k)
-          ) {
-            cls.prototype[k] = proto[k]
+        // (getOwnPropertyNames: a for-in over old made the copies below
+        // 20 times slower)
+        proto = Object.create(base.prototype)
+        names = Object.getOwnPropertyNames(old)
+        for (j = 0; j < names.length; j++) {
+          k = names[j]
+          if (k === "constructor") {
+            Object.defineProperty(proto, k, {
+              value: cls,
+              writable: true,
+              configurable: true,
+            })
+          } else {
+            proto[k] = old[k]
           }
         }
+        bold = olds[linked.indexOf(base)]
+        for (k in bold) {
+          if (
+            Object.prototype.hasOwnProperty.call(bold, k) &&
+            !Object.prototype.hasOwnProperty.call(old, k)
+          ) {
+            old[k] = bold[k]
+          }
+        }
+        cls.prototype = proto
       }
       linked.push(cls)
+      olds.push(old)
     }
-    for (var i = 0; i < list.length; i++) {
+    for (i = 0; i < list.length; i++) {
       link(list[i])
     }
   }
@@ -10064,6 +10113,22 @@
     return ent.ph
   }
 
+  // JS only: the entity index of the client's array of entities (clgame.entities
+  // of the engine, which the renderer has as tr.entities), made zeroed, with
+  // its index, at its first use. The array starts with holes (CL_InitEdicts):
+  // a match uses one or two hundred of its GI->max_edicts entities (1800 in
+  // Counter-Strike), whose untouched memory costs nothing in C. Every reader of
+  // the array calls this, never entities[index] directly.
+  function cl_entity_at(entities, index) {
+    var ent = entities[index]
+    if (ent === undefined) {
+      ent = new cl_entity_t()
+      ent.index = index
+      entities[index] = ent
+    }
+    return ent
+  }
+
   //### shared/sdk/common_com_image.js ##########################################
   // Generated from the structs of common/com_image.h (xash3d-fwgs). See PORTING.md, "Structs".
 
@@ -10417,7 +10482,10 @@
     this.entityIndex = 0 // short
     this.position = [0, 0, 0] // vec3_t
     this.polys = null // glpoly2_t *
-    this.reserved = [0, 0, 0, 0] // intptr_t[4]
+    // JS: reserved (spare fields of C's struct) is not made: nothing reads or
+    // writes it, and its array took 40 bytes of each of the 4096 decals of the
+    // renderer's pool
+    this.reserved = null // intptr_t[4]
   }
   decal_t.prototype.copyFrom = function (src) {
     this.pnext = src.pnext
@@ -10432,7 +10500,7 @@
     this.position[1] = src.position[1]
     this.position[2] = src.position[2]
     this.polys = src.polys
-    Q_copyarray(this.reserved, src.reserved)
+    // JS: no reserved (see the constructor)
   }
   decal_t.prototype.clear = function () {
     this.pnext = null
@@ -10447,7 +10515,7 @@
     this.position[1] = 0
     this.position[2] = 0
     this.polys = null
-    Q_cleararray(this.reserved, 0)
+    // JS: no reserved (see the constructor)
   }
 
   // struct mleaf_t (common/com_model.h)
@@ -11756,18 +11824,28 @@
     this.vuser4[2] = 0
   }
 
+  // JS only: an array weapon_data_t[MAX_LOCAL_WEAPONS] (the weapondata of
+  // local_state_t, frame_t of the client and client_frame_t of the server) is
+  // made with its first LOCAL_WEAPONS_MADE structs, and gets the others at
+  // their first use, as the arrays of PORTING.md, "Structs" (Q_lazyat,
+  // Q_copylazy: an element past its length is a zero struct). The game
+  // libraries fill the slots of their MAX_WEAPONS (32) weapons only, so the
+  // other 32 stay zero: 6,000 structs (1 MB) are never made.
+  var LOCAL_WEAPONS_MADE = 32
+
   // struct local_state_t (common/entity_state.h)
   function local_state_t() {
     this.playerstate = new entity_state_t() // entity_state_t
     this.client = new clientdata_t() // clientdata_t
-    this.weapondata = Q_array(64, function () {
+    // JS: its first LOCAL_WEAPONS_MADE structs, see above
+    this.weapondata = Q_array(LOCAL_WEAPONS_MADE, function () {
       return new weapon_data_t()
     }) // weapon_data_t[64]
   }
   local_state_t.prototype.copyFrom = function (src) {
     this.playerstate.copyFrom(src.playerstate)
     this.client.copyFrom(src.client)
-    Q_copyarray(this.weapondata, src.weapondata)
+    Q_copylazy(this.weapondata, src.weapondata, weapon_data_t)
   }
   local_state_t.prototype.clear = function () {
     this.playerstate.clear()
@@ -12055,15 +12133,24 @@
   // struct lightstyle_t (common/lightstyle.h)
   function lightstyle_t() {
     this.pattern = "" // char[256]
-    this.map = Q_array(256, 0) // float[256]
+    // JS: float[256] holds only the elements written so far, from 0: the C
+    // code writes the first length of them (CL_SetLightstyle, SV_SetLightStyle)
+    // and reads only those (an index % length). An element past its end is 0
+    // in C and is never read. 512 arrays of 256 floats took 0.5 MB.
+    this.map = [] // float[256]
     this.length = 0 // int
     this.value = 0 // float
     this.interp = 0 // qboolean
     this.time = 0 // float
   }
   lightstyle_t.prototype.copyFrom = function (src) {
+    var i
     this.pattern = src.pattern
-    Q_copyarray(this.map, src.map)
+    // JS: the elements src.map has (see the constructor)
+    for (i = 0; i < src.map.length; i++) {
+      this.map[i] = src.map[i]
+    }
+    this.map.length = src.map.length
     this.length = src.length
     this.value = src.value
     this.interp = src.interp
@@ -12071,7 +12158,8 @@
   }
   lightstyle_t.prototype.clear = function () {
     this.pattern = ""
-    Q_cleararray(this.map, 0)
+    // JS: no element is written (see the constructor)
+    this.map.length = 0
     this.length = 0
     this.value = 0
     this.interp = 0
@@ -20630,23 +20718,20 @@
     this.vuser2 = [0, 0, 0] // vec3_t
     this.vuser3 = [0, 0, 0] // vec3_t
     this.vuser4 = [0, 0, 0] // vec3_t
+    // JS: physents, moveents, visents and touchindex get their structs at
+    // their first use (Q_lazyat, see PORTING.md, "Structs"): the engine and the
+    // game libraries fill the first numphysent, nummoveent, numvisent and
+    // numtouch of them, a few dozen of the 600. Slot 0 of physents and of
+    // visents (the world, which PM_PointContents reads) is made at once.
     this.numphysent = 0 // int
-    this.physents = Q_array(600, function () {
-      return new physent_t()
-    }) // physent_t[600]
+    this.physents = [new physent_t()] // physent_t[600]
     this.nummoveent = 0 // int
-    this.moveents = Q_array(64, function () {
-      return new physent_t()
-    }) // physent_t[64]
+    this.moveents = [] // physent_t[64]
     this.numvisent = 0 // int
-    this.visents = Q_array(600, function () {
-      return new physent_t()
-    }) // physent_t[600]
+    this.visents = [new physent_t()] // physent_t[600]
     this.cmd = new usercmd_t() // usercmd_t
     this.numtouch = 0 // int
-    this.touchindex = Q_array(600, function () {
-      return new pmtrace_t()
-    }) // pmtrace_t[600]
+    this.touchindex = [] // pmtrace_t[600]
     this.physinfo = "" // char[256]
     this.movevars = null // struct movevars_s *
     this.player_mins = [
@@ -20779,14 +20864,14 @@
     this.vuser4[1] = src.vuser4[1]
     this.vuser4[2] = src.vuser4[2]
     this.numphysent = src.numphysent
-    Q_copyarray(this.physents, src.physents)
+    Q_copylazy(this.physents, src.physents, physent_t)
     this.nummoveent = src.nummoveent
-    Q_copyarray(this.moveents, src.moveents)
+    Q_copylazy(this.moveents, src.moveents, physent_t)
     this.numvisent = src.numvisent
-    Q_copyarray(this.visents, src.visents)
+    Q_copylazy(this.visents, src.visents, physent_t)
     this.cmd.copyFrom(src.cmd)
     this.numtouch = src.numtouch
-    Q_copyarray(this.touchindex, src.touchindex)
+    Q_copylazy(this.touchindex, src.touchindex, pmtrace_t)
     this.physinfo = src.physinfo
     this.movevars = src.movevars
     Q_copyarray(this.player_mins, src.player_mins)
@@ -20963,7 +21048,9 @@
     this.dist = 0 // float
     this.type = 0 // byte
     this.signbits = 0 // byte
-    this.pad = [0, 0] // byte[2]
+    // JS: pad (the padding of C's struct) is not made: nothing reads or writes
+    // it, and its array took 16 bytes of each plane (9582 planes on de_dust2)
+    this.pad = null // byte[2]
   }
   mplane_t.prototype.copyFrom = function (src) {
     this.normal[0] = src.normal[0]
@@ -20972,7 +21059,7 @@
     this.dist = src.dist
     this.type = src.type
     this.signbits = src.signbits
-    Q_copyarray(this.pad, src.pad)
+    // JS: no pad (see the constructor)
   }
   mplane_t.prototype.clear = function () {
     this.normal[0] = 0
@@ -20981,7 +21068,7 @@
     this.dist = 0
     this.type = 0
     this.signbits = 0
-    Q_cleararray(this.pad, 0)
+    // JS: no pad (see the constructor)
   }
 
   //#### MODULE filesystem ######################################################
@@ -21300,6 +21387,9 @@
     // - While the game plays, the cache keeps only the WADs (memfs_release):
     //   the files that the map loads read are inflated again in advance
     //   before the next one (memfs_prefetchagain).
+    // - The small files of the cache share big buffers (memfs_cachealloc),
+    //   and the files of the zip with the same bytes share them, in the zip
+    //   and in the cache (memfs_compact).
 
     var O_RDONLY = 0
     var O_WRONLY = 1
@@ -21343,6 +21433,18 @@
     // clock (whole blocks: a little more)
     var MEMFS_PREFETCH_BYTES = 256 * 1024
 
+    // The inflated files of the cache of at most MEMFS_CHUNK_MAX bytes are put
+    // one after the other in chunks of MEMFS_CHUNK_SIZE bytes
+    // (memfs_cachealloc). Chrome gives a buffer of more than 960 KB pages of
+    // its own, and takes them back when it is freed. The smaller ones share
+    // pages, which it keeps a while after they are freed: when memfs_release
+    // dropped the cache, about 25 MB of them were still kept 8 seconds later.
+    // A chunk is freed when the cache no longer holds a file of it. A chunk
+    // with less than MEMFS_CHUNK_ROOM bytes left takes no more files.
+    var MEMFS_CHUNK_SIZE = 4 * 1024 * 1024
+    var MEMFS_CHUNK_MAX = 960 * 1024
+    var MEMFS_CHUNK_ROOM = 64 * 1024
+
     // the signatures of the zip format
     var MEMFS_ZIP_LOCAL = 0x04034b50
     var MEMFS_ZIP_CENTRAL = 0x02014b50
@@ -21368,6 +21470,16 @@
       this.queued = false // in the queue of memfs_prefetchstep
       this.prefetch = null // the Q_InflateBegin state of memfs_prefetchstep
       this.pin = false // a WAD of memfs_preload: a file in memory once inflated
+      this.sparse = null // a WAD of memfs_pin kept without its unread bytes
+      this.chunk = null // the memfs_chunk_t of its cache or of its prefetch
+      this.twin = null // the next file with the same bytes (memfs_compact)
+    }
+
+    // a buffer that holds the inflated copies of small files (memfs_cachealloc)
+    function memfs_chunk_t() {
+      this.buffer = new ArrayBuffer(MEMFS_CHUNK_SIZE)
+      this.used = 0 // the bytes given out
+      this.live = 0 // the bytes of the files that still hold a part of it
     }
 
     // an open file (C's open file description: dup gives another descriptor of
@@ -21396,6 +21508,8 @@
     var memfs_cachesize = 0
     var memfs_prefetchq = [] // the nodes to inflate in advance, first first
     var memfs_compacting = false // memfs_compact runs after the WADs of memfs_preload
+    var memfs_chunks = [] // the chunks that take more files, oldest first
+    var memfs_playing = false // from memfs_release to memfs_prefetchagain
 
     function strerror(e) {
       switch (e) {
@@ -21576,6 +21690,8 @@
       memfs_newest = null
       memfs_cachesize = 0
       memfs_prefetchq = []
+      memfs_chunks = []
+      memfs_playing = false
 
       if (!zipdata || zipdata.length < 22) {
         return !zipdata
@@ -21842,10 +21958,94 @@
       memfs_newest = node
     }
 
+    // the bytes for the inflated copy of the file node of the zip: a part of
+    // a chunk, or an array of its own for a big file, for a WAD (memfs_pin
+    // and memfs_release keep them), and while the game plays (the few files
+    // read then stay until the next memfs_release: dropped one by one, they
+    // would leave chunks that hold freed bytes)
+    function memfs_cachealloc(node) {
+      var size = node.size
+      var chunk = null
+      var data
+      var i
+
+      memfs_chunkfree(node)
+
+      if (size > MEMFS_CHUNK_MAX || node.pin || memfs_iswad(node) || memfs_playing) {
+        return new Uint8Array(size)
+      }
+
+      for (i = 0; i < memfs_chunks.length; i++) {
+        if (MEMFS_CHUNK_SIZE - memfs_chunks[i].used >= size) {
+          chunk = memfs_chunks[i]
+          break
+        }
+      }
+
+      if (!chunk) {
+        chunk = new memfs_chunk_t()
+        memfs_chunks.push(chunk)
+      }
+
+      data = new Uint8Array(chunk.buffer, chunk.used, size)
+      chunk.used = chunk.used + size
+      chunk.live = chunk.live + size
+      node.chunk = chunk
+
+      if (MEMFS_CHUNK_SIZE - chunk.used < MEMFS_CHUNK_ROOM) {
+        memfs_chunks.splice(memfs_chunks.indexOf(chunk), 1)
+      }
+      return data
+    }
+
+    // the inflated copy of node, or the one its prefetch makes, is dropped:
+    // the part of its chunk is no longer used, and a chunk that no file uses
+    // takes no more files (it is freed with the last of them)
+    function memfs_chunkfree(node) {
+      var chunk = node.chunk
+      var i
+
+      if (!chunk) {
+        return
+      }
+
+      node.chunk = null
+      chunk.live = chunk.live - node.size
+      if (chunk.live <= 0) {
+        i = memfs_chunks.indexOf(chunk)
+        if (i >= 0) {
+          memfs_chunks.splice(i, 1)
+        }
+      }
+    }
+
+    // the inflated copy of a file of the zip with the same bytes as node (its
+    // twins, memfs_compact), or null: node then shares it
+    function memfs_twincache(node) {
+      var twin
+
+      if (node.pin) {
+        return null
+      }
+
+      for (twin = node.twin; twin && twin !== node; twin = twin.twin) {
+        if (twin.cache) {
+          memfs_chunkfree(node)
+          if (twin.chunk) {
+            node.chunk = twin.chunk
+            node.chunk.live = node.chunk.live + node.size
+          }
+          return twin.cache
+        }
+      }
+      return null
+    }
+
     function memfs_dropcache(node) {
       memfs_unlink(node)
       memfs_cachesize = memfs_cachesize - node.cache.length
       node.cache = null
+      memfs_chunkfree(node)
     }
 
     // gives node the inflated bytes data; the least recently used files are
@@ -21870,12 +22070,14 @@
     // cache never dropped it. It becomes a file in memory (as a file that was
     // written: the same bytes, size and time), and memfs_compact drops its
     // compressed bytes from the zip. Its size still counts in the cache, so
-    // the other files have the room they had.
+    // the other files have the room they had. It is kept without the bytes
+    // that the port never reads (memfs_sparse).
     function memfs_pin(node, data) {
       node.data = data
       node.zipofs = -1
       node.dataofs = -1
       memfs_cachesize = memfs_cachesize + data.length
+      memfs_sparse(node)
 
       while (memfs_cachesize > MEMFS_CACHE_LIMIT && memfs_oldest !== null) {
         memfs_dropcache(memfs_oldest)
@@ -21886,9 +22088,108 @@
     // leaves the cache, as the cache of a file of the zip does
     function memfs_unpin(node) {
       if (node.pin && node.zipofs < 0) {
+        memfs_unsparse(node)
         memfs_cachesize = memfs_cachesize - node.data.length
       }
       node.pin = false
+    }
+
+    // node.sparse: the parts of a WAD that the port never reads (holes, the
+    // offsets in the file where each starts and ends) and, for each part,
+    // the bytes of the parts before it (skip; one more number at the end:
+    // all of them). node.data holds the other bytes of the file, in their
+    // order: the byte at pos, between the parts k - 1 and k, is at
+    // pos - skip[k].
+    function memfs_sparse_t(holes, skip) {
+      this.holes = holes
+      this.skip = skip
+    }
+
+    // A WAD of memfs_pin is kept without the bytes that no reader of the port
+    // reads (W_WebUnread, wad.js: the mip levels 1 to 3 of its textures, about
+    // a quarter of the WADs of the game): a read gives zeros there
+    // (memfs_sparseread). The textures and every other read are the same.
+    function memfs_sparse(node) {
+      var unread = W_WebUnread(node.data)
+      var holes
+      var skip
+      var data
+      var pos
+      var to
+      var k
+
+      if (!unread) {
+        return
+      }
+
+      holes = new Int32Array(unread)
+      skip = new Int32Array(holes.length / 2 + 1)
+      for (k = 0; k < holes.length / 2; k++) {
+        skip[k + 1] = skip[k] + holes[2 * k + 1] - holes[2 * k]
+      }
+
+      data = new Uint8Array(node.size - skip[holes.length / 2])
+      pos = 0
+      for (k = 0; k <= holes.length / 2; k++) {
+        to = k < holes.length / 2 ? holes[2 * k] : node.size
+        Q_memcpy(data, pos - skip[k], node.data, pos, to - pos)
+        if (k < holes.length / 2) {
+          pos = holes[2 * k + 1]
+        }
+      }
+
+      node.data = data
+      node.sparse = new memfs_sparse_t(holes, skip)
+    }
+
+    // reads count bytes at pos of a WAD of memfs_sparse into buf at bufofs
+    function memfs_sparseread(node, pos, buf, bufofs, count) {
+      var holes = node.sparse.holes
+      var skip = node.sparse.skip
+      var parts = holes.length / 2
+      var end = pos + count
+      var lo = 0
+      var hi = parts
+      var mid
+      var len
+      var k
+
+      // the first part that ends after pos
+      while (lo < hi) {
+        mid = (lo + hi) >> 1
+        if (holes[2 * mid + 1] <= pos) {
+          lo = mid + 1
+        } else {
+          hi = mid
+        }
+      }
+
+      k = lo
+      while (pos < end) {
+        if (k < parts && pos >= holes[2 * k]) {
+          len = Q_min(holes[2 * k + 1], end) - pos
+          Q_fill(buf, 0, bufofs, bufofs + len)
+          k = k + 1
+        } else {
+          len = (k < parts ? Q_min(holes[2 * k], end) : end) - pos
+          Q_memcpy(buf, bufofs, node.data, pos - skip[k], len)
+        }
+        pos = pos + len
+        bufofs = bufofs + len
+      }
+    }
+
+    // a WAD of memfs_sparse whole again, with zeros in the parts that were
+    // not kept (before it is written)
+    function memfs_unsparse(node) {
+      var data
+
+      if (node.sparse) {
+        data = new Uint8Array(node.size)
+        memfs_sparseread(node, 0, data, 0, node.size)
+        node.data = data
+        node.sparse = null
+      }
     }
 
     // the inflated bytes of a deflated file of the zip, or null
@@ -21903,9 +22204,13 @@
         return node.cache
       }
 
-      data = new Uint8Array(node.size)
-      if (!memfs_inflate(node, data, 0)) {
-        return null
+      data = memfs_twincache(node)
+      if (!data) {
+        data = memfs_cachealloc(node)
+        if (!memfs_inflate(node, data, 0)) {
+          memfs_chunkfree(node)
+          return null
+        }
       }
 
       memfs_putcache(node, data)
@@ -21931,13 +22236,17 @@
         memfs_prefetchq.splice(i, 1)
       }
       node.queued = false
-      node.prefetch = null
+      if (node.prefetch) {
+        node.prefetch = null
+        memfs_chunkfree(node)
+      }
     }
 
     // a read of a file in the queue: the rest of it is inflated now
     function memfs_prefetchnow(node) {
       var state = node.prefetch
 
+      node.prefetch = null // what it inflated is kept
       memfs_prefetchdrop(node)
 
       // not started yet: memfs_getcache inflates it
@@ -21951,6 +22260,8 @@
         state.out === node.size
       ) {
         memfs_putcache(node, state.dst)
+      } else {
+        memfs_chunkfree(node) // bad data: the read fails as it would
       }
     }
 
@@ -22064,7 +22375,10 @@
           queue.push(node)
         } else {
           node.queued = false
-          node.prefetch = null
+          if (node.prefetch) {
+            node.prefetch = null
+            memfs_chunkfree(node)
+          }
         }
       }
       memfs_prefetchq = queue
@@ -22090,6 +22404,7 @@
         memfs_readlist[i].listed = 0
       }
       memfs_readlist = []
+      memfs_playing = true
     }
 
     /*
@@ -22103,6 +22418,7 @@
     function memfs_prefetchagain() {
       var i
 
+      memfs_playing = false
       for (i = 0; i < memfs_again.length; i++) {
         // not a file that was removed since
         if (memfs_again[i].parent) {
@@ -22126,6 +22442,7 @@
       var node
       var state
       var status
+      var data
 
       // the step after the last WAD of memfs_preload makes the zip smaller
       if (!queued && memfs_compacting) {
@@ -22145,11 +22462,18 @@
             memfs_prefetchdrop(node) // a read fails as it would
             continue
           }
+          // a twin in the cache: the same bytes, at once
+          data = memfs_twincache(node)
+          if (data) {
+            memfs_prefetchdrop(node)
+            memfs_putcache(node, data)
+            continue
+          }
           node.prefetch = Q_InflateBegin(
             memfs_zip,
             node.dataofs,
             node.compsize,
-            new Uint8Array(node.size),
+            memfs_cachealloc(node),
             0,
             node.size
           )
@@ -22158,10 +22482,13 @@
         state = node.prefetch
         status = Q_InflateStep(state, MEMFS_PREFETCH_BYTES)
         if (status !== Q_INFLATE_OK) {
-          memfs_prefetchdrop(node)
           // bad data is left to the read, which fails as it would
           if (status === Q_INFLATE_STREAM_END && state.out === node.size) {
+            node.prefetch = null // what it inflated is kept
+            memfs_prefetchdrop(node)
             memfs_putcache(node, state.dst)
+          } else {
+            memfs_prefetchdrop(node)
           }
         }
 
@@ -22226,21 +22553,31 @@
     each file of the tree that is still read from the zip, in the order of
     the zip, and the offsets of its node move. Nothing changes when no WAD was
     pinned, or when a file has a bad local header or sizes out of the zip (its
-    read fails, and must fail the same way).
+    read fails, and must fail the same way). A file with the same method,
+    sizes and compressed bytes as one before it shares them in the new zip,
+    and they are twins: one inflated copy serves both (memfs_twincache).
+    Counter Strike.zip has 60 such files, 1.8 MB (player.mdl is gign.mdl,
+    m249-1.wav is m249-2.wav...).
     ====================
     */
     function memfs_compact() {
       var nodes = []
       var dirs = [memfs_root]
+      var same = Object.create(null) // method and sizes -> the nodes
+      var firsts = [] // the twin before each node, or null
       var pinned = false
       var size = 0
       var zip
       var dir
       var node
+      var twin
+      var list
+      var key
       var name
       var ofs
       var len
       var i
+      var j
 
       while (dirs.length) {
         dir = dirs.pop()
@@ -22257,7 +22594,6 @@
               return
             }
             nodes.push(node)
-            size = size + node.dataofs + node.compsize - node.zipofs
           } else if (node.pin) {
             pinned = true
           }
@@ -22272,10 +22608,44 @@
         return a.zipofs - b.zipofs
       })
 
+      for (i = 0; i < nodes.length; i++) {
+        node = nodes[i]
+        key = node.method + " " + node.size + " " + node.compsize
+        list = same[key]
+        if (!list) {
+          list = []
+          same[key] = list
+        }
+
+        twin = null
+        for (j = 0; j < list.length; j++) {
+          if (memfs_samebytes(list[j], node)) {
+            twin = list[j]
+            break
+          }
+        }
+
+        firsts.push(twin)
+        if (twin) {
+          // into the ring of the twins
+          node.twin = twin.twin ? twin.twin : twin
+          twin.twin = node
+        } else {
+          list.push(node)
+          size = size + node.dataofs + node.compsize - node.zipofs
+        }
+      }
+
       zip = new Uint8Array(size)
       ofs = 0
       for (i = 0; i < nodes.length; i++) {
         node = nodes[i]
+        if (firsts[i]) {
+          // its twin is before it, moved already
+          node.zipofs = firsts[i].zipofs
+          node.dataofs = firsts[i].dataofs
+          continue
+        }
         len = node.dataofs + node.compsize - node.zipofs
         zip.set(memfs_zip.subarray(node.zipofs, node.zipofs + len), ofs)
         node.dataofs = ofs + node.dataofs - node.zipofs
@@ -22284,6 +22654,20 @@
       }
 
       memfs_zip = zip
+    }
+
+    // whether the files a and b of the zip, of the same method and sizes, have
+    // the same compressed bytes
+    function memfs_samebytes(a, b) {
+      var zip = memfs_zip
+      var i
+
+      for (i = 0; i < a.compsize; i++) {
+        if (zip[a.dataofs + i] !== zip[b.dataofs + i]) {
+          return false
+        }
+      }
+      return true
     }
 
     // the zip that memfs reads (memfs_compact may have made a smaller one), or
@@ -22518,7 +22902,11 @@
       }
 
       if (node.zipofs < 0) {
-        Q_memcpy(buf, bufofs, node.data, f.pos, n)
+        if (node.sparse) {
+          memfs_sparseread(node, f.pos, buf, bufofs, n)
+        } else {
+          Q_memcpy(buf, bufofs, node.data, f.pos, n)
+        }
       } else if (node.method === 0) {
         // stored: read straight from the zip, only the n bytes asked for
         if (!memfs_dataofs(node) || node.dataofs + node.size > memfs_zip.length) {
@@ -27964,6 +28352,148 @@
       return search
     }
 
+    // JS only: the size of mip_t in the file (the header of a texture), and
+    // the largest width and height of a texture that W_WebUnread looks at
+    // (so that pixels * 85 stays an int, as in Image_LoadMIP)
+    var W_WEB_SIZEOF_MIP = 40
+    var W_WEB_MIPMAX = 4096
+
+    /*
+    ===========
+    W_WebUnread
+
+    JS only: the bytes of a WAD (the whole file) that no reader of the port
+    reads, to keep it in less memory (memfs_pin): the mip levels 1 to 3 of
+    its textures. A texture of a WAD (a lump of TYP_MIPTEX) is read only by
+    Image_LoadMIP (the textures of the maps, the decals), which takes its
+    header, its first level and its palette, at the offsets it computes
+    here: the renderer makes the other levels from the first. Returns the
+    offsets in the file where those bytes start and end, two numbers a
+    texture, sorted, or null when there are none. A texture that the header,
+    the table or another lump overlaps is left whole.
+    ===========
+    */
+    function W_WebUnread(data) {
+      var unread = []
+      var order = []
+      var sorted = true
+      var view
+      var numlumps
+      var infotableofs
+      var count
+      var starts
+      var ends
+      var types
+      var maxend
+      var next
+      var start
+      var end
+      var ofs
+      var width
+      var height
+      var offset
+      var pixels
+      var i
+      var j
+
+      if (data.length < DWADINFO_SIZE) {
+        return null
+      }
+
+      view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+      numlumps = view.getInt32(4, true)
+      infotableofs = view.getInt32(8, true)
+
+      if (
+        (view.getInt32(0, true) !== IDWAD2HEADER &&
+          view.getInt32(0, true) !== IDWAD3HEADER) ||
+        numlumps <= 0 ||
+        infotableofs < 0 ||
+        numlumps > (((data.length - infotableofs) / DLUMPINFO_SIZE) | 0)
+      ) {
+        return null
+      }
+
+      // the header, the lumps and the table: where each starts and ends in
+      // the file, and the type of the lumps (TYP_NONE for the others)
+      count = numlumps + 2
+      starts = new Float64Array(count)
+      ends = new Float64Array(count)
+      types = new Int8Array(count)
+      ends[0] = DWADINFO_SIZE
+      for (i = 1; i <= numlumps; i++) {
+        ofs = infotableofs + (i - 1) * DLUMPINFO_SIZE
+        starts[i] = view.getInt32(ofs, true)
+        ends[i] = starts[i] + view.getInt32(ofs + 4, true)
+        types[i] = view.getInt8(ofs + 12)
+      }
+      starts[count - 1] = infotableofs
+      ends[count - 1] = infotableofs + numlumps * DLUMPINFO_SIZE
+
+      // in the order of the file (the order of the table, in the WADs of the
+      // game)
+      for (i = 0; i < count; i++) {
+        order.push(i)
+        if (
+          i &&
+          (starts[i] < starts[i - 1] ||
+            (starts[i] === starts[i - 1] && ends[i] < ends[i - 1]))
+        ) {
+          sorted = false
+        }
+      }
+      if (!sorted) {
+        order.sort(function (a, b) {
+          return starts[a] - starts[b] || ends[a] - ends[b]
+        })
+      }
+
+      maxend = 0
+      for (i = 0; i < count; i++) {
+        j = order[i]
+        start = starts[j]
+        end = ends[j]
+        next = i + 1 < count ? starts[order[i + 1]] : data.length
+
+        // a texture that nothing else overlaps, with the header of
+        // Image_LoadMIP's half-life textures: the first level of width *
+        // height bytes at offsets[0], the other levels, then the palette
+        // ((pixels * 85) >> 6 bytes after offsets[0]: its size and 768 bytes)
+        if (
+          types[j] === TYP_MIPTEX &&
+          start >= maxend &&
+          end <= next &&
+          end - start >= W_WEB_SIZEOF_MIP
+        ) {
+          width = view.getUint32(start + 16, true)
+          height = view.getUint32(start + 20, true)
+          offset = view.getUint32(start + 24, true)
+          pixels = width * height
+
+          if (
+            width >= 1 &&
+            width <= W_WEB_MIPMAX &&
+            height >= 1 &&
+            height <= W_WEB_MIPMAX &&
+            offset >= W_WEB_SIZEOF_MIP &&
+            offset + ((pixels * 85) >> 6) + 2 + 768 <= end - start &&
+            (pixels * 85) >> 6 > pixels
+          ) {
+            unread.push(
+              start + offset + pixels,
+              start + offset + ((pixels * 85) >> 6)
+            )
+          }
+        }
+
+        if (end > maxend) {
+          maxend = end
+        }
+      }
+
+      return unread.length ? unread : null
+    }
+
     //### filesystem/zip.js #######################################################
     /*
     zip.c - ZIP support for filesystem
@@ -30761,7 +31291,8 @@
         return null
       }
 
-      return tr.entities[index]
+      // JS: &tr.entities[index]; the entities are made at their first use
+      return cl_entity_at(tr.entities, index)
     }
 
     function CL_ModelHandle(index) {
@@ -37204,13 +37735,17 @@
     var g_DecalClipVerts = new Float32Array(MAX_DECALCLIPVERT * VERTEXSIZE)
     var g_DecalClipVerts2 = new Float32Array(MAX_DECALCLIPVERT * VERTEXSIZE)
 
-    var gDecalPool = Q_array(MAX_RENDER_DECALS, function () {
-      return new decal_t()
-    })
+    // JS: gDecalPool[MAX_RENDER_DECALS] is made on first use (see PORTING.md,
+    // "Structs"): R_DecalAlloc makes a decal_t when it first reaches it, and
+    // reaches at most r_decals of them (300 in multiplayer, mp_decals). A
+    // decal past gDecalPool.length is a zero struct, as in C: the loops over
+    // the whole pool stop at its length, as a zero decal has nothing to clear,
+    // unlink or save.
+    var gDecalPool = []
     var gDecalCount = 0
 
     function R_ClearDecals() {
-      for (var i = 0; i < MAX_RENDER_DECALS; i++) {
+      for (var i = 0; i < gDecalPool.length; i++) {
         gDecalPool[i].clear()
       }
       gDecalCount = 0
@@ -37265,7 +37800,7 @@
             gDecalCount = 0
           }
 
-          pdecal = gDecalPool[gDecalCount] // reuse next decal
+          pdecal = Q_lazyat(gDecalPool, gDecalCount, decal_t) // reuse next decal
           gDecalCount = gDecalCount + 1
           count = count + 1
         } while (FBitSet(pdecal.flags, FDECAL_PERMANENT) && count < limit)
@@ -38404,7 +38939,7 @@
       var i
 
       if (tr.worldmodel) {
-        for (i = 0; i < MAX_RENDER_DECALS; i++) {
+        for (i = 0; i < gDecalPool.length; i++) {
           var decal = gDecalPool[i]
 
           // decal is in use and is not a custom decal
@@ -38466,7 +39001,7 @@
       }
 
       for (var i = 0; i < gDecalCount; i++) {
-        var pdecal = gDecalPool[i]
+        var pdecal = Q_lazyat(gDecalPool, i, decal_t)
 
         // don't remove permanent decals
         if (FBitSet(pdecal.flags, FDECAL_PERMANENT)) {
@@ -38510,7 +39045,7 @@
     */
     function R_ClearAllDecals(includePermanent) {
       // because gDecalCount may be zeroed after recach the decal limit
-      for (var i = 0; i < MAX_RENDER_DECALS; i++) {
+      for (var i = 0; i < gDecalPool.length; i++) {
         var pdecal = gDecalPool[i]
 
         // don't remove permanent decals unless explicitly requested
@@ -39419,13 +39954,35 @@
 
     var TEXTURES_HASH_SIZE = MAX_TEXTURES >> 2
 
-    var gl_textures = Q_array(MAX_TEXTURES, function (i) {
-      var t = new gl_texture_t()
-      t.index = i
-      return t
-    })
+    // JS: the structs of gl_textures[MAX_TEXTURES] are made on first use (see
+    // PORTING.md, "Structs"): a map uses about 1,500 of the 8192 slots, and
+    // the slots never reached cost nothing in C. A slot is null until then,
+    // a zero struct, a free one; GL_TextureAt( i ) is &gl_textures[i]. The
+    // array keeps its C length, as the sky sides take slots 5800 to 5805
+    // (SKYBOX_BASE_NUM).
+    var gl_textures = Q_array(MAX_TEXTURES, null)
     var gl_texturesHashTable = Q_array(TEXTURES_HASH_SIZE, null)
     var gl_numTextures = 0
+
+    // JS only: &gl_textures[i], made if it is not there yet, with its index i
+    function GL_TextureAt(i) {
+      var t = gl_textures[i]
+      if (t === null) {
+        t = new gl_texture_t()
+        t.index = i
+        gl_textures[i] = t
+      }
+      return t
+    }
+
+    // JS only: memset of gl_textures, on the structs made
+    function GL_ClearTextures() {
+      for (var i = 0; i < MAX_TEXTURES; i++) {
+        if (gl_textures[i] !== null) {
+          gl_textures[i].clear()
+        }
+      }
+    }
 
     // eslint-disable-next-line no-unused-vars
     function IsLightMap(tex) {
@@ -39449,7 +40006,7 @@
         texnum = 0
       }
 
-      return gl_textures[texnum]
+      return GL_TextureAt(texnum)
     }
 
     /*
@@ -39657,7 +40214,8 @@
     function GL_UpdateTextureParams(iTexture) {
       var tex = gl_textures[iTexture]
 
-      if (!tex.texnum) {
+      // JS: a slot not made is free
+      if (tex === null || !tex.texnum) {
         return // free slot
       }
 
@@ -41160,18 +41718,18 @@
       }
 
       // try to match texture slot and texture handle because of buggy games
-      if (texnum >= MAX_TEXTURES || gl_textures[texnum].texnum !== 0) {
+      if (texnum >= MAX_TEXTURES || GL_TextureAt(texnum).texnum !== 0) {
         // find a free texture_t slot
         for (var i = 0; i < MAX_TEXTURES; i++) {
-          if (gl_textures[i].texnum) {
+          if (GL_TextureAt(i).texnum) {
             continue
           }
 
-          tex = gl_textures[i]
+          tex = GL_TextureAt(i)
           break
         }
       } else {
-        tex = gl_textures[texnum]
+        tex = GL_TextureAt(texnum)
       }
 
       if (tex === null) {
@@ -41278,7 +41836,7 @@
         return
       }
 
-      var tex = gl_textures[texnum]
+      var tex = GL_TextureAt(texnum)
 
       if (!tex.texnum) {
         return // free slot
@@ -41727,7 +42285,7 @@
         return
       }
 
-      GL_DeleteTexture(gl_textures[texnum])
+      GL_DeleteTexture(GL_TextureAt(texnum))
     }
 
     /*
@@ -41741,7 +42299,7 @@
       if (texnum <= 0 || texnum >= MAX_TEXTURES) {
         return // missed image
       }
-      var image = gl_textures[texnum]
+      var image = GL_TextureAt(texnum)
 
       // select mode
       if (gamma !== -1.0) {
@@ -41805,7 +42363,10 @@
       var total = 0
 
       for (var i = 0; i < gl_numTextures; i++) {
-        total = total + gl_textures[i].size
+        // JS: a slot not made has size 0
+        if (gl_textures[i] !== null) {
+          total = total + gl_textures[i].size
+        }
       }
 
       return total
@@ -41860,7 +42421,8 @@
       var texCount = 0
       for (var i = 0; i < gl_numTextures; i++) {
         var image = gl_textures[i]
-        if (!image.texnum) {
+        // JS: a slot not made is free
+        if (image === null || !image.texnum) {
           continue
         }
 
@@ -42068,12 +42630,12 @@
     ===============
     */
     function R_InitImages() {
-      Q_cleararray(gl_textures, 0)
+      GL_ClearTextures()
       Q_cleararray(gl_texturesHashTable, null)
       gl_numTextures = 0
 
       // create unused 0-entry
-      gl_textures[0].name = Q_strncpy("*unused*", 256)
+      GL_TextureAt(0).name = Q_strncpy("*unused*", 256)
       gl_textures[0].hashValue = COM_HashKey(gl_textures[0].name, TEXTURES_HASH_SIZE)
       gl_textures[0].nextHash = gl_texturesHashTable[gl_textures[0].hashValue]
       gl_texturesHashTable[gl_textures[0].hashValue] = gl_textures[0]
@@ -42099,12 +42661,15 @@
       GL_CleanupAllTextureUnits()
 
       for (var i = 0; i < gl_numTextures; i++) {
-        GL_DeleteTexture(gl_textures[i])
+        // JS: a slot not made is free
+        if (gl_textures[i] !== null) {
+          GL_DeleteTexture(gl_textures[i])
+        }
       }
 
       Q_cleararray(tr.lightmapTextures, 0)
       Q_cleararray(gl_texturesHashTable, null)
-      Q_cleararray(gl_textures, 0)
+      GL_ClearTextures()
       gl_numTextures = 0
     }
 
@@ -46891,9 +47456,13 @@
       Vector2Set(coords, s, t)
     }
 
+    // JS: mod.vertexes is a Float32Array of 3 floats a vertex, and the edges
+    // are pairs of numbers in mod.edges32 or mod.edges16 (see the engine's
+    // Mod_LoadVertexes and Mod_LoadEdges, PORTING.md, "Brush models (BSP)")
     function R_GetEdgePosition(mod, fa, i, vec) {
       var lindex = mod.surfedges[fa.firstedge + i]
       var pedges
+      var v
 
       if (FBitSet(mod.flags, MODEL_QBSP2)) {
         pedges = mod.edges32
@@ -46902,10 +47471,14 @@
       }
 
       if (lindex > 0) {
-        VectorCopy(mod.vertexes[pedges[lindex].v[0]].position, vec)
+        v = pedges[lindex * 2] * 3
       } else {
-        VectorCopy(mod.vertexes[pedges[-lindex].v[1]].position, vec)
+        v = pedges[-lindex * 2 + 1] * 3
       }
+      // JS: VectorCopy( mod->vertexes[...].position, vec )
+      vec[0] = mod.vertexes[v]
+      vec[1] = mod.vertexes[v + 1]
+      vec[2] = mod.vertexes[v + 2]
     }
 
     // JS: verts is a flat array of 3 numbers per vertex (C float *)
@@ -54485,16 +55058,13 @@
     }
 
     // JS only: the mstudiotexture_t as the bytes C gives to the image loader (the
-    // struct in memory, 80 bytes: name[64], flags, width, height, index), followed
-    // by the pixels and the palette from the model file (size bytes in all)
-    function R_StudioTextureBuffer(phdr, ptexture, size) {
-      var raw = new Uint8Array(size)
+    // struct in memory, 80 bytes: name[64], flags, width, height, index). C gives
+    // the size of the texture with it, and Image_LoadMDL reads the struct alone
+    // from it: the pixels and the palette come from Image_SetMDLPointer.
+    function R_StudioTextureBuffer(ptexture) {
+      var raw = new Uint8Array(STUDIO_SIZEOF_TEXTURE)
       var view = new DataView(raw.buffer)
       var count = Q_min(ptexture.name.length, 63)
-      var rest = Q_min(
-        size - STUDIO_SIZEOF_TEXTURE,
-        phdr.buffer.length - ptexture.index
-      )
 
       for (var i = 0; i < count; i++) {
         raw[i] = ptexture.name.charCodeAt(i) & 0xff
@@ -54503,12 +55073,6 @@
       view.setInt32(68, ptexture.width, true)
       view.setInt32(72, ptexture.height, true)
       view.setInt32(76, ptexture.index, true)
-      if (rest > 0) {
-        raw.set(
-          phdr.buffer.subarray(ptexture.index, ptexture.index + rest),
-          STUDIO_SIZEOF_TEXTURE
-        )
-      }
       return raw
     }
 
@@ -54631,7 +55195,7 @@
         texname = Q_snprintf(128, "#%s/%s.mdl", mdlname, name)
         ptexture.index = GL_LoadTexture(
           texname,
-          R_StudioTextureBuffer(phdr, ptexture, size),
+          R_StudioTextureBuffer(ptexture),
           size,
           flags
         )
@@ -56056,6 +56620,7 @@
     var WEBGL_MODELVIEW_DEPTH = 32
     var WEBGL_PROJECTION_DEPTH = 8
     var WEBGL_TEXTURE_DEPTH = 8
+    var WEBGL_VIEW_SLOTS = 1024 // views of the batch arrays kept (WebGL_View)
 
     // attribute locations
     var WEBGL_ATTR_POS = 0
@@ -56086,6 +56651,12 @@
       this.ver = 0
     }
 
+    // JS only: the views of an array given to bufferData (WebGL_View)
+    function WebGL_Views_t() {
+      this.src = null // the array they are views of
+      this.views = Q_array(WEBGL_VIEW_SLOTS, null) // by length, its low bits
+    }
+
     function WebGL_ClientArray_t() {
       this.enabled = false
       this.size = 4
@@ -56104,6 +56675,8 @@
       this.verTM = 0
       this.texA = 1.0 // the bound texture has alpha (for GL_REPLACE)
       this.verTexA = 0
+      this.texM = 0 // how the bound texture keeps its pixels (WEBGL_TEXM_*)
+      this.verTexM = 0
       this.genEnabled = 0 // GL_TEXTURE_GEN_S/T/R/Q, recorded only
       this.tc = [0, 0, 0, 1] // current texture coordinates
       this.array = new WebGL_ClientArray_t()
@@ -56238,6 +56811,8 @@
       this.numVerts = 0
       this.indices = new Uint16Array(WEBGL_MAX_INDICES)
       this.numIndices = 0
+      this.vertsViews = new WebGL_Views_t() // views of u8 (WebGL_View)
+      this.indicesViews = new WebGL_Views_t() // views of indices
       this.batchMode = GL_TRIANGLES
       this.elems = new Int32Array(4096) // element list of a primitive
       this.inBegin = false
@@ -58547,6 +59122,32 @@
       }
     }
 
+    // JS only: the view of the first count * size elements of arr that
+    // WebGL_Flush gives to bufferData, made once for each length. For each
+    // typed array a WebGL call gets, the browser makes a wrapper object of its
+    // own, which keeps the array alive until a full garbage collection: a new
+    // view for each batch left about 8,000 of them a second in a match, and
+    // the young generation of the JavaScript heap stayed at its largest (about
+    // 75 MB more for the tab). bufferData copies the bytes the view holds when
+    // it is called, so the same bytes are given.
+    function WebGL_View(cache, arr, count, size) {
+      var slot = count & (WEBGL_VIEW_SLOTS - 1)
+      var view
+
+      if (cache.src !== arr) {
+        cache.src = arr
+        Q_fill(cache.views, null)
+      }
+
+      view = cache.views[slot]
+      if (view === null || view.length !== count * size) {
+        view = arr.subarray(0, count * size)
+        cache.views[slot] = view
+      }
+
+      return view
+    }
+
     // draws the batch, with the state it was made with
     function WebGL_Flush() {
       var gl = webgl
@@ -58571,12 +59172,12 @@
           // new storage for each batch (see the top of this file)
           gl.bufferData(
             gl.ARRAY_BUFFER,
-            wgl.u8.subarray(0, n * WEBGL_VERTEX_SIZE),
+            WebGL_View(wgl.vertsViews, wgl.u8, n, WEBGL_VERTEX_SIZE),
             gl.STREAM_DRAW
           )
           gl.bufferData(
             gl.ELEMENT_ARRAY_BUFFER,
-            wgl.indices.subarray(0, count),
+            WebGL_View(wgl.indicesViews, wgl.indices, count, 1),
             gl.STREAM_DRAW
           )
 
@@ -58656,7 +59257,9 @@
     // - the base internal format of the texture: textures are stored as RGBA
     //   with the format already applied (RGB and LUMINANCE have alpha 1), and
     //   u_texA<i> tells REPLACE whether the texture has an alpha channel (GL
-    //   keeps the fragment alpha for RGB and LUMINANCE textures);
+    //   keeps the fragment alpha for RGB and LUMINANCE textures); a texture of
+    //   one channel is stored as ALPHA, and u_texM<i> (WEBGL_TEXM_*) says how
+    //   to make the RGBA texel of that format from it (see gl_webgl_tex.js);
     // - texture matrices (s, t of each unit times its matrix);
     // - alpha test (all eight functions) and fog (GL_LINEAR, GL_EXP, GL_EXP2,
     //   with the eye distance |z| as fog coordinate);
@@ -58675,6 +59278,7 @@
       this.u_tm = [null, null, null, null]
       this.u_tex = [null, null, null, null]
       this.u_texA = [null, null, null, null]
+      this.u_texM = [null, null, null, null]
       this.u_envColor = [null, null, null, null]
       this.u_comb = [null, null, null, null] // combiner scales (rgb, alpha)
       this.u_alphaRef = null
@@ -58686,6 +59290,7 @@
       this.verMV = -1
       this.verTM = [-1, -1, -1, -1]
       this.verTexA = [-1, -1, -1, -1]
+      this.verTexM = [-1, -1, -1, -1]
       this.verEnv = [-1, -1, -1, -1]
       this.verAlpha = -1
       this.verFog = -1
@@ -58835,6 +59440,7 @@
           s.push("varying vec2 v_tc" + i + ";")
           s.push("uniform sampler2D u_tex" + i + ";")
           s.push("uniform float u_texA" + i + ";")
+          s.push("uniform float u_texM" + i + ";")
           s.push("uniform vec4 u_envColor" + i + ";")
         }
       }
@@ -58855,6 +59461,14 @@
         }
         env = wgl.units[i].env
         s.push("  t = texture2D(u_tex" + i + ", v_tc" + i + ");")
+        // the texel of a texture stored as ALPHA (WEBGL_TEXM_*)
+        s.push("  if (u_texM" + i + " == 1.0) {")
+        s.push("    t = vec4(t.a, t.a, t.a, 1.0);")
+        s.push("  } else if (u_texM" + i + " == 2.0) {")
+        s.push("    t = vec4(t.a, t.a, t.a, t.a);")
+        s.push("  } else if (u_texM" + i + " == 3.0) {")
+        s.push("    t = vec4(1.0, 1.0, 1.0, t.a);")
+        s.push("  }")
         if (env.mode === GL_REPLACE) {
           s.push("  c = vec4(t.rgb, mix(c.a, t.a, u_texA" + i + "));")
         } else if (env.mode === GL_DECAL) {
@@ -59023,6 +59637,7 @@
           prog.u_tm[i] = gl.getUniformLocation(p, "u_tm" + i)
           prog.u_tex[i] = gl.getUniformLocation(p, "u_tex" + i)
           prog.u_texA[i] = gl.getUniformLocation(p, "u_texA" + i)
+          prog.u_texM[i] = gl.getUniformLocation(p, "u_texM" + i)
           prog.u_envColor[i] = gl.getUniformLocation(p, "u_envColor" + i)
           prog.u_comb[i] = gl.getUniformLocation(p, "u_comb" + i)
           gl.uniform1i(prog.u_tex[i], i)
@@ -59088,6 +59703,10 @@
           gl.uniform1f(prog.u_texA[i], u.texA)
           prog.verTexA[i] = u.verTexA
         }
+        if (prog.verTexM[i] !== u.verTexM) {
+          gl.uniform1f(prog.u_texM[i], u.texM)
+          prog.verTexM[i] = u.verTexM
+        }
         if (prog.verEnv[i] !== u.env.ver) {
           gl.uniform4fv(prog.u_envColor[i], u.env.color)
           if (prog.u_comb[i]) {
@@ -59121,13 +59740,20 @@
     //   by the first glBindTexture of an unknown name (the renderer binds the
     //   skybox names 5800+ without glGenTextures); name 0 is the default
     //   texture of each target, as in OpenGL.
-    // - The WebGL texture is always RGBA / UNSIGNED_BYTE: glTexImage converts
-    //   the pixels (GL_RGBA, GL_BGRA, GL_RGB, GL_BGR, GL_LUMINANCE,
+    // - The WebGL texture is RGBA / UNSIGNED_BYTE: glTexImage converts the
+    //   pixels (GL_RGBA, GL_BGRA, GL_RGB, GL_BGR, GL_LUMINANCE,
     //   GL_LUMINANCE_ALPHA, GL_ALPHA, GL_RED; type GL_UNSIGNED_BYTE; rows aligned
     //   as glPixelStorei GL_UNPACK_ALIGNMENT says) and applies the base internal
     //   format: RGB and LUMINANCE get alpha 255, LUMINANCE copies red, INTENSITY
     //   copies red into the four channels, ALPHA gets white. Other types (float,
     //   compressed) are not claimed by GL_InitExtensions: GL_INVALID_ENUM.
+    // - A texture of one channel (base format LUMINANCE, INTENSITY or ALPHA)
+    //   is a WebGL ALPHA texture instead, one byte a pixel, which holds that
+    //   channel; the programs make the four channels from it (WEBGL_TEXM_*,
+    //   u_texM<i>), so they sample the same values as from the RGBA texture.
+    //   WebGL keeps RGBA (and RGB, LUMINANCE, LUMINANCE_ALPHA) in 4 bytes a
+    //   pixel on the GPU, ALPHA in one: on de_dust2 the smoke and HUD sprites
+    //   and some model textures took 24 MB of the 123 MB of textures, now 6.
     // - GL_TEXTURE_1D is an Nx1 2D texture.
     // - WebGL 1 can not sample a non power of two texture with GL_REPEAT or with
     //   mipmaps, and a texture whose mipmaps are not all there: such a texture
@@ -59144,6 +59770,14 @@
     var WEBGL_FMT_INTENSITY = 4
     var WEBGL_FMT_ALPHA = 5
 
+    // how a program makes the texel of a unit from what WebGL samples (u_texM):
+    // the texture is RGBA, or ALPHA holding a LUMINANCE, INTENSITY or ALPHA
+    // channel
+    var WEBGL_TEXM_RGBA = 0
+    var WEBGL_TEXM_LUMINANCE = 1
+    var WEBGL_TEXM_INTENSITY = 2
+    var WEBGL_TEXM_ALPHA = 3
+
     function WebGL_Texture_t(name) {
       this.name = name
       this.tex = null // WebGLTexture
@@ -59151,6 +59785,7 @@
       this.width = [] // of each mip level
       this.height = []
       this.internalFormat = []
+      this.alpha = [] // the level is a WebGL ALPHA texture (WebGL_AlphaStored)
       this.fmt = WEBGL_FMT_RGBA // base internal format of level 0
       this.minFilter = GL_NEAREST_MIPMAP_LINEAR
       this.magFilter = GL_LINEAR
@@ -59186,7 +59821,11 @@
         l = l + 1
         w = w > 1 ? w >> 1 : 1
         h = h > 1 ? h >> 1 : 1
-        if (tex.width[l] !== w || tex.height[l] !== h) {
+        if (
+          tex.width[l] !== w ||
+          tex.height[l] !== h ||
+          tex.alpha[l] !== tex.alpha[0]
+        ) {
           return false
         }
       }
@@ -59271,6 +59910,7 @@
       var u
       var tex
       var a
+      var m
       for (i = 0; i < WEBGL_MAX_UNITS; i++) {
         if (!units[i]) {
           continue
@@ -59283,6 +59923,11 @@
         if (u.texA !== a) {
           u.texA = a
           u.verTexA = u.verTexA + 1
+        }
+        m = WebGL_TexMode(tex)
+        if (u.texM !== m) {
+          u.texM = m
+          u.verTexM = u.verTexM + 1
         }
       }
     }
@@ -59750,6 +60395,108 @@
       return out
     }
 
+    // a level of base format fmt with these pixels is a WebGL ALPHA texture:
+    // one channel; a level without pixels stays RGBA, as its WebGL contents
+    // (zeros) are then sampled as they are
+    function WebGL_AlphaStored(fmt, pixels) {
+      return (
+        !!pixels &&
+        (fmt === WEBGL_FMT_LUMINANCE ||
+          fmt === WEBGL_FMT_INTENSITY ||
+          fmt === WEBGL_FMT_ALPHA)
+      )
+    }
+
+    // the WEBGL_TEXM_* of tex (its level 0 is what is sampled)
+    function WebGL_TexMode(tex) {
+      if (!tex.alpha[0]) {
+        return WEBGL_TEXM_RGBA
+      }
+      if (tex.fmt === WEBGL_FMT_LUMINANCE) {
+        return WEBGL_TEXM_LUMINANCE
+      }
+      if (tex.fmt === WEBGL_FMT_INTENSITY) {
+        return WEBGL_TEXM_INTENSITY
+      }
+      return WEBGL_TEXM_ALPHA
+    }
+
+    // WebGL_Unpack for a WebGL ALPHA texture: the one channel of base format
+    // fmt (LUMINANCE and INTENSITY: the red WebGL_Unpack gives; ALPHA: its
+    // alpha), one byte a pixel; the array is reused as WebGL_Unpack's
+    function WebGL_UnpackAlpha(width, height, format, pixels, fmt) {
+      var comps = WebGL_FormatComponents(format)
+      var size = width * height
+      var out
+      var align = wgl.unpackAlignment
+      var rowBytes = width * comps
+      var stride = Math.ceil(rowBytes / align) * align
+      var alpha = fmt === WEBGL_FMT_ALPHA
+      var c = 0 // the byte of a pixel that gives the channel
+      var x
+      var y
+      var s
+      var d
+      var i
+
+      if (size > WEBGL_UNPACK_KEEP) {
+        out = new Uint8Array(size)
+      } else {
+        if (!WebGL_Unpack_buffer || WebGL_Unpack_buffer.length < size) {
+          WebGL_Unpack_buffer = new Uint8Array(size)
+        }
+        out = WebGL_Unpack_buffer.subarray(0, size)
+      }
+
+      switch (format) {
+        case GL_RGBA:
+          c = alpha ? 3 : 0
+          break
+        case GL_BGRA:
+          c = alpha ? 3 : 2
+          break
+        case GL_RGB:
+        case GL_RED:
+        case GL_LUMINANCE:
+          c = alpha ? -1 : 0 // no alpha: 255
+          break
+        case GL_BGR:
+          c = alpha ? -1 : 2
+          break
+        case GL_LUMINANCE_ALPHA:
+          c = alpha ? 1 : 0
+          break
+        case GL_ALPHA:
+          c = alpha ? 0 : -2 // no red: 0
+          break
+      }
+
+      if (c < 0) {
+        Q_fill(out, c === -1 ? 255 : 0)
+        return out
+      }
+      if (stride === rowBytes) {
+        if (comps === 1 && pixels.subarray && pixels.length >= size) {
+          out.set(pixels.subarray(0, size))
+          return out
+        }
+        for (i = 0; i < size; i++) {
+          out[i] = pixels[i * comps + c]
+        }
+        return out
+      }
+      d = 0
+      for (y = 0; y < height; y++) {
+        s = y * stride + c
+        for (x = 0; x < width; x++) {
+          out[d] = pixels[s]
+          d = d + 1
+          s = s + comps
+        }
+      }
+      return out
+    }
+
     // checks the arguments of a pixel transfer; returns false (and sets the
     // error) if the layer can not do it
     function WebGL_CheckPixels(format, type) {
@@ -59779,6 +60526,7 @@
       var tex = WebGL_BoundTexture(target)
       var fmt
       var data
+      var alpha
 
       if (!tex || !WebGL_CheckPixels(format, type)) {
         return
@@ -59802,22 +60550,28 @@
       }
 
       fmt = WebGL_BaseFormat(internalformat)
-      data = WebGL_Unpack(width, height, format, pixels, fmt)
+      alpha = WebGL_AlphaStored(fmt, pixels)
+      if (alpha) {
+        data = WebGL_UnpackAlpha(width, height, format, pixels, fmt)
+      } else {
+        data = WebGL_Unpack(width, height, format, pixels, fmt)
+      }
       WebGL_EditTexture(tex)
       gl.texImage2D(
         gl.TEXTURE_2D,
         level,
-        gl.RGBA,
+        alpha ? gl.ALPHA : gl.RGBA,
         width,
         height,
         0,
-        gl.RGBA,
+        alpha ? gl.ALPHA : gl.RGBA,
         gl.UNSIGNED_BYTE,
         data
       )
       tex.width[level] = width
       tex.height[level] = height
       tex.internalFormat[level] = internalformat
+      tex.alpha[level] = alpha
       if (level === 0) {
         tex.fmt = fmt
       }
@@ -59866,6 +60620,7 @@
     ) {
       var gl = webgl
       var tex = WebGL_BoundTexture(target)
+      var fmt
       var data
 
       if (!tex || !WebGL_CheckPixels(format, type)) {
@@ -59885,13 +60640,12 @@
         return
       }
 
-      data = WebGL_Unpack(
-        width,
-        height,
-        format,
-        pixels,
-        WebGL_BaseFormat(tex.internalFormat[level])
-      )
+      fmt = WebGL_BaseFormat(tex.internalFormat[level])
+      if (tex.alpha[level]) {
+        data = WebGL_UnpackAlpha(width, height, format, pixels, fmt)
+      } else {
+        data = WebGL_Unpack(width, height, format, pixels, fmt)
+      }
       WebGL_EditTexture(tex)
       gl.texSubImage2D(
         gl.TEXTURE_2D,
@@ -59900,7 +60654,7 @@
         yoffset,
         width,
         height,
-        gl.RGBA,
+        tex.alpha[level] ? gl.ALPHA : gl.RGBA,
         gl.UNSIGNED_BYTE,
         data
       )
@@ -64831,12 +65585,18 @@
       }
     }
 
+    // JS: the find of GetCharABCWidths while it looks in the cache, made once
+    // (the menu asks for the widths of every letter of every frame): Find only
+    // reads it. A character not in the cache gets a new abc_t, which the cache
+    // keeps.
+    var CBaseFont_GetCharABCWidths_find = new CBaseFont_abc_t()
+
     // JS: a, b and c are one element arrays
     CBaseFont.prototype.GetCharABCWidths = function (ch, a, b, c) {
-      var find = new CBaseFont_abc_t()
-      var fa = [0]
-      var fb = [0]
-      var fc = [0]
+      var find = CBaseFont_GetCharABCWidths_find
+      var fa
+      var fb
+      var fc
       var i
 
       find.ch = ch
@@ -64851,6 +65611,11 @@
       }
 
       // not found in cache
+      find = new CBaseFont_abc_t()
+      find.ch = ch
+      fa = [0]
+      fb = [0]
+      fc = [0]
       this.GetCharABCWidthsNoCache(ch, fa, fb, fc)
       find.a = fa[0]
       find.b = fb[0]
@@ -64947,6 +65712,27 @@
     // of the page)
     var CBaseFont_blurEachPixel = false
 
+    // JS only: the buffers of a glyph in ApplyBlur, GetBlurSums and ApplyOutline
+    // (src, the weights, the sums of the blur, the sums of the outline), kept
+    // from a glyph to the next. C++ makes them for each glyph and deletes them;
+    // a new typed array for each glyph left the memory of about 1,400 small
+    // arrays freed at the start of the page to Chrome's allocator, which kept
+    // about 9 MB of it. Each grows to the largest glyph (a few KB).
+    var CBaseFont_scratchBuffers = [null, null, null, null]
+
+    // JS only: the first n elements of the buffer i of CBaseFont_scratchBuffers,
+    // made again larger (a T, an array type) when it has fewer. The elements
+    // keep the values of the glyph before: the callers write them all, or clear
+    // them.
+    function CBaseFont_Scratch(i, n, T) {
+      var buf = CBaseFont_scratchBuffers[i]
+      if (buf === null || buf.length < n) {
+        buf = new T(n)
+        CBaseFont_scratchBuffers[i] = buf
+      }
+      return buf.subarray(0, n)
+    }
+
     // protected
     CBaseFont.prototype.ApplyBlur = function (rgbaSz, rgba) {
       if (!this.m_iBlur) {
@@ -64954,7 +65740,7 @@
       }
 
       var size = rgbaSz.w * rgbaSz.h * 4
-      var src = new Uint8Array(size)
+      var src = CBaseFont_Scratch(0, size, Uint8Array) // JS: all set below
       var sigma2
       var distribution
       var x
@@ -65018,8 +65804,9 @@
     CBaseFont.prototype.GetBlurSums = function (distribution, src, srcSz) {
       var blur = this.m_iBlur
       var n = blur * 2 + 1
-      var weights = new Float64Array(n * n) // weight * weight2
-      var accum = new Float64Array(srcSz.w * srcSz.h)
+      // JS: weights are all set below; accum starts at 0, as a new array
+      var weights = CBaseFont_Scratch(1, n * n, Float64Array) // weight * weight2
+      var accum = Q_fill(CBaseFont_Scratch(2, srcSz.w * srcSz.h, Float64Array), 0)
       var x
       var y
       var alpha
@@ -65110,7 +65897,8 @@
         return
       }
 
-      var tmp = new Uint32Array(rgbaSz.w * rgbaSz.h) // matrix where we accumulate alpha values
+      // JS: zeros, as a new array (see CBaseFont_Scratch)
+      var tmp = Q_fill(CBaseFont_Scratch(3, rgbaSz.w * rgbaSz.h, Uint32Array), 0) // matrix where we accumulate alpha values
       var x
       var y
       var src
@@ -65231,6 +66019,21 @@
       }
     }
 
+    // JS: the locals of DrawCharacter that are objects, made once (the menu
+    // draws a character for every letter of every frame); nothing it calls
+    // draws a character, so no call uses them while another does. Its pt is
+    // DrawCharacter_pt.
+    var CBaseFont_DrawCharacter_charSize = new Size()
+    var CBaseFont_DrawCharacter_a = [0]
+    var CBaseFont_DrawCharacter_b = [0]
+    var CBaseFont_DrawCharacter_c = [0]
+    var CBaseFont_DrawCharacter_find = new CBaseFont_glyph_t()
+    var CBaseFont_DrawCharacter_r = [0]
+    var CBaseFont_DrawCharacter_g = [0]
+    var CBaseFont_DrawCharacter_bl = [0]
+    var CBaseFont_DrawCharacter_alpha = [0]
+    var CBaseFont_DrawCharacter_pt = new Point()
+
     // JS: pt is not changed (C++ gets a copy)
     CBaseFont.prototype.DrawCharacter = function (
       ch,
@@ -65243,18 +66046,18 @@
         forceAdditive = false
       }
 
-      var charSize = new Size()
-      var a = [0]
-      var b = [0]
-      var c = [0]
+      var charSize = CBaseFont_DrawCharacter_charSize
+      var a = CBaseFont_DrawCharacter_a
+      var b = CBaseFont_DrawCharacter_b
+      var c = CBaseFont_DrawCharacter_c
       var width
       var find
       var idx
       var glyph
-      var r = [0]
-      var g = [0]
-      var bl = [0] // JS: b of C++, the name is taken by the ABC width
-      var alpha = [0]
+      var r = CBaseFont_DrawCharacter_r
+      var g = CBaseFont_DrawCharacter_g
+      var bl = CBaseFont_DrawCharacter_bl // JS: b of C++, the name is taken by the ABC width
+      var alpha = CBaseFont_DrawCharacter_alpha
 
       this.GetCharABCWidths(ch, a, b, c)
       width = a[0] + b[0] + c[0]
@@ -65264,7 +66067,9 @@
         return width
       }
 
-      find = new CBaseFont_glyph_t(ch)
+      // JS: Find only reads ch (lessThan)
+      find = CBaseFont_DrawCharacter_find
+      find.ch = ch
       idx = this.m_glyphs.Find(find)
 
       if (this.m_glyphs.IsValidIndex(idx)) {
@@ -65275,7 +66080,9 @@
         charSize.w = glyph.rect.right - glyph.rect.left
         charSize.h = this.GetHeight()
 
-        pt = new Point(pt.x + a[0], pt.y)
+        CBaseFont_DrawCharacter_pt.x = pt.x + a[0]
+        CBaseFont_DrawCharacter_pt.y = pt.y
+        pt = CBaseFont_DrawCharacter_pt
 
         EngFuncs.PIC_Set(glyph.texture, r[0], g[0], bl[0], alpha[0])
         if (forceAdditive) {
@@ -69076,6 +69883,12 @@
     UI_DrawString
     =================
     */
+    // JS: the utfstate_t and the Points of UI_DrawString, made once (the menu
+    // draws its text every frame); nothing it calls draws a string, and
+    // DrawCharacter only reads its Point.
+    var UI_DrawString_state = new utfstate_t()
+    var UI_DrawString_pt = new Point()
+
     // JS: UI_DrawString( font, x, y, w, h, string, color, charH, justify, flags
     // = 0 ) or UI_DrawString( font, Point pos, Size size, string, color, charH,
     // justify, flags ). Returns the right edge of the drawn text.
@@ -69091,6 +69904,7 @@
       var ellipsisWide
       var giveup
       var line
+      var ellipsis
       var l
       var j
       var len
@@ -69153,14 +69967,18 @@
       giveup = false
 
       while (i < string.length && !giveup) {
-        // JS: char line[1024]: an array of the characters, len the used part
-        line = []
+        // JS: char line[1024]: C copies into it the characters of string from i
+        // (len of them: len is always j - i, or less after a cut) and "..."
+        // when the text is cut. The menu draws its text every frame, so line is
+        // made once, after the loop, with substring: the same characters.
+        ellipsis = false
         j = i
         len = 0
         pixelWide = 0
         save_pixelWide = 0
         save_j = 0
-        state = new utfstate_t()
+        state = UI_DrawString_state
+        state.Reset()
 
         while (j < string.length) {
           if (string[j] === "\n") {
@@ -69172,13 +69990,13 @@
             break
           }
 
-          line[len] = string[j]
+          // JS: line[len] = string[j] (see above)
 
           uch = state.Decode(string.charCodeAt(j))
 
           if (IsColorString(string, j)) {
             // don't calc wides for colorstrings
-            line[len + 1] = string[j + 1]
+            // JS: line[len + 1] = string[j + 1] (see above)
             len = len + 2
             j = j + 2
           } else if (!uch) {
@@ -69221,9 +70039,8 @@
                   j = save_j
 
                   if (len > 0) {
-                    line[len] = "."
-                    line[len + 1] = "."
-                    line[len + 2] = "."
+                    // JS: line[len] to line[len + 2] = "." (see above)
+                    ellipsis = true
                     len = len + 3
                   }
                 }
@@ -69240,7 +70057,11 @@
             }
           }
         }
-        line = line.slice(0, len).join("")
+        if (ellipsis) {
+          line = string.substring(i, i + len - 3) + "..."
+        } else {
+          line = string.substring(i, i + len)
+        }
 
         // align the text as appropriate
         if (justify & QM_LEFT) {
@@ -69280,10 +70101,12 @@
           }
 
           if (flags & ETF_SHADOW) {
+            UI_DrawString_pt.x = xx + shadowOffset
+            UI_DrawString_pt.y = yy + shadowOffset
             g_FontMgr.DrawCharacter(
               font,
               ch,
-              new Point(xx + shadowOffset, yy + shadowOffset),
+              UI_DrawString_pt,
               charH,
               shadowModulate,
               !!(flags & ETF_ADDITIVE)
@@ -69292,12 +70115,14 @@
 
           // JS: #ifdef DEBUG_WHITESPACE left out (not defined)
 
+          UI_DrawString_pt.x = xx
+          UI_DrawString_pt.y = yy
           xx =
             xx +
             g_FontMgr.DrawCharacter(
               font,
               ch,
-              new Point(xx, yy),
+              UI_DrawString_pt,
               charH,
               modulate,
               !!(flags & ETF_ADDITIVE)
@@ -108668,7 +109493,8 @@
         return TRUE
       }
 
-      pmove.touchindex[pmove.numtouch].copyFrom(tr)
+      // JS: the engine's touchindex makes its structs at their first use
+      Q_lazyat(pmove.touchindex, pmove.numtouch, pmtrace_t).copyFrom(tr)
       VectorCopy(impactvelocity, pmove.touchindex[pmove.numtouch].deltavelocity)
       pmove.numtouch = pmove.numtouch + 1
       return TRUE
@@ -111318,7 +112144,8 @@
     // eslint-disable-next-line no-unused-vars
     function PM_GetVisEntInfo(ent) {
       if (ent >= 0 && ent <= pmove.numvisent) {
-        return pmove.visents[ent].info
+        // JS: ent may be numvisent: the engine makes the structs at first use
+        return Q_lazyat(pmove.visents, ent, physent_t).info
       }
 
       return -1
@@ -111326,7 +112153,8 @@
 
     function PM_GetPhysEntInfo(ent) {
       if (ent >= 0 && ent <= pmove.numphysent) {
-        return pmove.physents[ent].info
+        // JS: ent may be numphysent: the engine makes the structs at first use
+        return Q_lazyat(pmove.physents, ent, physent_t).info
       }
 
       return -1
@@ -119925,7 +120753,12 @@
       // Now see if we issued a changeweapon command ( and we're not dead )
       if (cmd.weaponselect && player.pev.deadflag !== DEAD_DISCARDBODY + 1) {
         // Switched to a different weapon?
-        if (from.weapondata[cmd.weaponselect].m_iId === cmd.weaponselect) {
+        // JS: the engine makes the structs of weapondata past the first 32 at
+        // their first use (Q_lazyat)
+        if (
+          Q_lazyat(from.weapondata, cmd.weaponselect, weapon_data_t).m_iId ===
+          cmd.weaponselect
+        ) {
           var pNew = g_pWpns[cmd.weaponselect]
           if (pNew && pNew !== pWeapon) {
             // Put away old weapon
@@ -150454,9 +151287,10 @@
     function CVoiceStatusHud() {
       CHudBase.call(this)
 
-      this.m_VoiceHeadModels = Q_array(VOICE_MAX_PLAYERS, function () {
-        return new cl_entity_t()
-      }) // These aren't necessarily in the order of players. They are just
+      // JS: cl_entity_t[VOICE_MAX_PLAYERS], made on first use (Q_lazyat,
+      // libc.js): an icon is shown only above a player who talks, and the port
+      // has no voice
+      this.m_VoiceHeadModels = [] // These aren't necessarily in the order of players. They are just
       // a place for it to put data in during CreateEntities.
       this.m_VoiceHeadModel = 0 // Voice head model (goes above players who are speaking).
       this.m_VoiceHeadModelHeight = 0 // Height above their head to place the model.
@@ -150744,7 +151578,7 @@
           continue
         }
 
-        pEnt = this.m_VoiceHeadModels[iOutModel]
+        pEnt = Q_lazyat(this.m_VoiceHeadModels, iOutModel, cl_entity_t)
         iOutModel = iOutModel + 1
 
         pEnt.clear()
@@ -159068,9 +159902,10 @@
       }
 
       // JS: C writes past the end of touchindex when it is full; the port drops
-      // the trace there instead
-      if (pmove.numtouch < pmove.touchindex.length) {
-        pmove.touchindex[pmove.numtouch].copyFrom(tr)
+      // the trace there instead. The engine's touchindex makes its structs at
+      // their first use.
+      if (pmove.numtouch < MAX_PHYSENTS) {
+        Q_lazyat(pmove.touchindex, pmove.numtouch, pmtrace_t).copyFrom(tr)
         VectorCopy(impactvelocity, pmove.touchindex[pmove.numtouch].deltavelocity)
       }
       pmove.numtouch = pmove.numtouch + 1
@@ -161978,7 +162813,8 @@
     // eslint-disable-next-line no-unused-vars
     function PM_GetVisEntInfo(ent) {
       if (ent >= 0 && ent <= pmove.numvisent) {
-        return pmove.visents[ent].info
+        // JS: ent may be numvisent: the engine makes the structs at first use
+        return Q_lazyat(pmove.visents, ent, physent_t).info
       }
 
       return -1
@@ -161987,7 +162823,8 @@
     // eslint-disable-next-line no-unused-vars
     function PM_GetPhysEntInfo(ent) {
       if (ent >= 0 && ent <= pmove.numphysent) {
-        return pmove.physents[ent].info
+        // JS: ent may be numphysent: the engine makes the structs at first use
+        return Q_lazyat(pmove.physents, ent, physent_t).info
       }
 
       return -1
@@ -237294,12 +238131,15 @@
     // typedef std::list<SpotOrder> SpotOrderList;
 
     // struct SpotEncounter
+    // JS: path is null until the code that fills it makes its Ray: the
+    // encounters of a nav file get theirs at their first use (see
+    // CNavArea::PostLoad, nav_file.js), as most are never used
     function SpotEncounter() {
       this.from = new NavConnect()
       this.fromDir = NORTH
       this.to = new NavConnect()
       this.toDir = NORTH
-      this.path = new Ray() // the path segment
+      this.path = null // the path segment
       this.spotList = [] // list of spots to look at, in order of occurrence
     }
 
@@ -237309,7 +238149,14 @@
       this.fromDir = src.fromDir
       this.to.copyFrom(src.to)
       this.toDir = src.toDir
-      this.path.copyFrom(src.path)
+      if (src.path === null) {
+        this.path = null
+      } else {
+        if (this.path === null) {
+          this.path = new Ray()
+        }
+        this.path.copyFrom(src.path)
+      }
       this.spotList.length = 0
       for (var i = 0; i < src.spotList.length; i++) {
         var order = new SpotOrder()
@@ -237323,7 +238170,9 @@
       this.fromDir = NORTH
       this.to.clear()
       this.toDir = NORTH
-      this.path.clear()
+      if (this.path !== null) {
+        this.path.clear()
+      }
       this.spotList.length = 0
     }
 
@@ -241278,7 +242127,8 @@
     }
 
     // Given the areas we are moving between, return the spots we will encounter
-    // JS: returns the SpotEncounter object of the list (a pointer into it)
+    // JS: returns the SpotEncounter object of the list (a pointer into it), with
+    // its path, which a loaded encounter gets here (see CNavArea::PostLoad)
     CNavArea.prototype.GetSpotEncounter = function (from, to) {
       if (from && to) {
         var e
@@ -241287,6 +242137,9 @@
           e = this.m_spotEncounterList[iter]
 
           if (e.from.area === from && e.to.area === to) {
+            if (e.path === null) {
+              this.WebComputeSpotEncounterPath(e)
+            }
             return e
           }
         }
@@ -241313,6 +242166,7 @@
     // Add spot encounter data when moving from area to area
     CNavArea.prototype.AddSpotEncounters = function (from, fromDir, to, toDir) {
       var e = new SpotEncounter()
+      e.path = new Ray() // JS: see SpotEncounter
 
       e.from.area = from
       e.fromDir = fromDir
@@ -242244,6 +243098,11 @@
       if (!pLocalPlayer) {
         return
       }
+
+      // JS: an edit may change the areas: the encounters loaded from the nav
+      // file get their paths first, from the areas they had at the load, as in C
+      // (see CNavArea::PostLoad)
+      NavArea_WebComputeSpotEncounterPaths()
 
       // don't draw too often on fast video cards or the areas may not appear (odd video effect)
       var drawTimestamp = gpGlobals.time
@@ -244078,19 +244937,36 @@
     // bytes; these read "count" little endian values into out[0..count - 1], all
     // of them or none: they return false, and read nothing, when the file has
     // fewer bytes left (as SteamFile::Read of C does for its block of bytes).
+    // The buffer and its view are made once, not at each read: a nav file has
+    // about 150,000 values.
     var NavFile_buffer = new Uint8Array(64)
+    var NavFile_view = new DataView(NavFile_buffer.buffer)
 
     function NavFile_ReadBytes(file, size, count) {
       var length = size * count
       if (NavFile_buffer.length < length) {
         NavFile_buffer = new Uint8Array(length)
+        NavFile_view = new DataView(NavFile_buffer.buffer)
       }
 
       if (!file.Read(NavFile_buffer, length)) {
         return null
       }
 
-      return new DataView(NavFile_buffer.buffer, 0, length)
+      return NavFile_view
+    }
+
+    // JS only: an Array of exactly count elements for a list that the nav file
+    // fills by index (a push grows an empty Array to room for 17 elements, and
+    // most lists have 1 to 3). When the file (m_bytesLeft of SteamFile) has less
+    // than count elements of size bytes left, a corrupt count whose loop stops
+    // at the end of the file, an empty one, which the loop fills as push does.
+    function NavFile_NewList(file, count, size) {
+      if (count * size > file.m_bytesLeft) {
+        return []
+      }
+
+      return new Array(count)
     }
 
     function NavFile_ReadUint8(file, out, count) {
@@ -244338,6 +245214,8 @@
           return false
         }
 
+        // JS: the list is made with its length (NavFile_NewList)
+        this.m_connect[d] = NavFile_NewList(file, count[0], 4)
         for (i = 0; i < count[0]; i++) {
           var connect = new NavConnect()
           if (!NavFile_ReadUint32(file, v)) {
@@ -244345,7 +245223,7 @@
           }
           connect.id = v[0]
 
-          this.m_connect[d].push(connect)
+          this.m_connect[d][i] = connect
         }
       }
 
@@ -244443,6 +245321,7 @@
         var discard = [0, 0, 0]
         for (e = 0; e < encounterCount[0]; e++) {
           encounter = new SpotEncounter()
+          encounter.path = new Ray() // JS: see SpotEncounter
 
           if (!NavFile_ReadUint32(file, v)) {
             return false
@@ -244512,6 +245391,8 @@
           return false
         }
 
+        // JS: the list is made with its length (NavFile_NewList)
+        encounter.spotList = NavFile_NewList(file, spotCount[0], 5)
         for (s = 0; s < spotCount[0]; s++) {
           // JS: a new SpotOrder for each element (push_back of C copies it)
           var order = new SpotOrder()
@@ -244527,7 +245408,7 @@
 
           order.t = Q_fround(t[0] / 255.0)
 
-          encounter.spotList.push(order)
+          encounter.spotList[s] = order
         }
 
         this.m_spotEncounterList.push(encounter)
@@ -244621,18 +245502,14 @@
 
         if (spote.from.area && spote.to.area) {
           // compute path
-          var halfWidth = [0]
-          this.ComputePortal(spote.to.area, spote.toDir, spote.path.to, halfWidth)
-          this.ComputePortal(
-            spote.from.area,
-            spote.fromDir,
-            spote.path.from,
-            halfWidth
-          )
-
-          var eyeHeight = HalfHumanHeight
-          spote.path.from[2] = spote.from.area.GetZ(spote.path.from) + eyeHeight
-          spote.path.to[2] = spote.to.area.GetZ(spote.path.to) + eyeHeight
+          // JS: WebComputeSpotEncounterPath computes it later, with the same
+          // code: at the first use of the encounter (GetSpotEncounter), or
+          // before the first edit of the areas (EditNavAreas). The path depends
+          // only on the extents and corner heights of this area and of the two
+          // areas, which only an edit changes, so it is the same. The bots use
+          // few of the 11,344 encounters of de_dust2, and a path is a Ray of two
+          // Arrays (116 bytes).
+          NavArea_webPendingPaths = true
         }
 
         // resolve HidingSpot IDs
@@ -244660,6 +245537,42 @@
       }
 
       return error
+    }
+
+    // JS only: true while an encounter loaded from the nav file has no path yet
+    var NavArea_webPendingPaths = false
+
+    // JS only: makes and computes the path of an encounter of this area, as
+    // PostLoad does in C (see there)
+    CNavArea.prototype.WebComputeSpotEncounterPath = function (spote) {
+      spote.path = new Ray()
+
+      // compute path
+      var halfWidth = [0]
+      this.ComputePortal(spote.to.area, spote.toDir, spote.path.to, halfWidth)
+      this.ComputePortal(spote.from.area, spote.fromDir, spote.path.from, halfWidth)
+
+      var eyeHeight = HalfHumanHeight
+      spote.path.from[2] = spote.from.area.GetZ(spote.path.from) + eyeHeight
+      spote.path.to[2] = spote.to.area.GetZ(spote.path.to) + eyeHeight
+    }
+
+    // JS only: computes every path that PostLoad left for later
+    function NavArea_WebComputeSpotEncounterPaths() {
+      if (!NavArea_webPendingPaths) {
+        return
+      }
+
+      NavArea_webPendingPaths = false
+      for (var iter = 0; iter < TheNavAreaList.length; iter++) {
+        var area = TheNavAreaList[iter]
+        for (var e = 0; e < area.m_spotEncounterList.length; e++) {
+          var spote = area.m_spotEncounterList[e]
+          if (spote.path === null && spote.from.area && spote.to.area) {
+            area.WebComputeSpotEncounterPath(spote)
+          }
+        }
+      }
     }
 
     // Store AI navigation data to a file
@@ -248810,15 +249723,15 @@
 
     // struct SimpleChatter::ChatterSet
     function SimpleChatter_ChatterSet() {
-      this.file = Q_array(32, function () {
-        return new SimpleChatter_SoundFile()
-      })
+      // JS: SoundFile[32], made on first use (Q_lazyat, libc.js): AddSound
+      // makes the one it fills, and only the first count are read
+      this.file = []
       this.count = 0
       this.index = 0
       this.needsShuffle = false
     }
     SimpleChatter_ChatterSet.prototype.copyFrom = function (src) {
-      Q_copyarray(this.file, src.file)
+      Q_copylazy(this.file, src.file, SimpleChatter_SoundFile)
       this.count = src.count
       this.index = src.index
       this.needsShuffle = src.needsShuffle
@@ -250755,7 +251668,8 @@
       }
 
       // JS: CloneString(filename): JS strings are values
-      chatter.file[chatter.count].filename = filename
+      Q_lazyat(chatter.file, chatter.count, SimpleChatter_SoundFile).filename =
+        filename
       chatter.file[chatter.count].duration =
         GET_APPROX_WAVE_PLAY_LEN(actualFilename) / 1000.0
 
@@ -289245,17 +290159,20 @@
     var NETCHAN_USE_COOKIE = 1 << 4 // per-connection 64-bit cookie prefixed to every sequenced packet (NET_EXT_NETCHAN_COOKIE)
 
     // JS only: clears buf (a Uint8Array) as memset( buf, 0, sizeof( buf )) does,
-    // by a native copy from a buffer of zeros. Q_fill is a JS loop: it took 7 ms
-    // to clear the two buffers (196 KB each) of a netchan_t, on each bot that
-    // joins. Also used for the message buffers of the server (sv_frame.js,
-    // server.h.js).
-    var netchan_zerobytes_zeros = null
-
+    // by a native copy of zeros: Q_fill (libc.js) copies its 64 KB of zeros.
+    // This function had a buffer of zeros of its own, as big as the largest
+    // buffer it cleared (192 KB, in memory once read). Also used for the message
+    // buffers of the server (sv_frame.js, server.h.js).
     function netchan_zerobytes(buf) {
-      if (!netchan_zerobytes_zeros || netchan_zerobytes_zeros.length < buf.length) {
-        netchan_zerobytes_zeros = new Uint8Array(buf.length)
+      Q_fill(buf, 0)
+    }
+
+    // JS only: makes the two big buffers of a channel (see netchan_t), zeroed
+    function netchan_allocbufs(chan) {
+      if (chan.message_buf === null) {
+        chan.message_buf = new Uint8Array(NET_MAX_MESSAGE)
+        chan.reliable_buf = new Uint8Array(NET_MAX_MESSAGE)
       }
-      buf.set(netchan_zerobytes_zeros.subarray(0, buf.length))
     }
 
     // Network Connection Channel
@@ -289284,14 +290201,20 @@
       this.client = null
       this.pfnBlockSize = null
 
+      // JS: message_buf and reliable_buf (192 KB each) are made by Netchan_Setup
+      // (netchan_allocbufs), null before: only a channel that was set up reads
+      // or writes them. The server has a netchan_t in each of its maxplayers
+      // slots (32 in a LAN game), most of them free or bots, whose channels are
+      // never set up: in C that memory is zeroed and never touched.
+
       // staging and holding areas
       this.message = new sizebuf_t()
-      this.message_buf = new Uint8Array(NET_MAX_MESSAGE)
+      this.message_buf = null
 
       // reliable message buffer.
       // we keep adding to it until reliable is acknowledged.  Then we clear it.
       this.reliable_length = 0
-      this.reliable_buf = new Uint8Array(NET_MAX_MESSAGE) // unacked reliable message (max size for loopback connection)
+      this.reliable_buf = null // unacked reliable message (max size for loopback connection)
 
       // Waiting list of buffered fragments to go onto queue.
       // Multiple outgoing buffers can be queued in succession
@@ -289351,13 +290274,20 @@
       this.client = src.client
       this.pfnBlockSize = src.pfnBlockSize
       this.message.copyFrom(src.message)
-      this.message_buf.set(src.message_buf)
+      // JS: the two buffers are made together; one not made yet is all zeros
+      if (src.message_buf !== null) {
+        netchan_allocbufs(this)
+        this.message_buf.set(src.message_buf)
+        this.reliable_buf.set(src.reliable_buf)
+      } else if (this.message_buf !== null) {
+        netchan_zerobytes(this.message_buf)
+        netchan_zerobytes(this.reliable_buf)
+      }
       // JS: C's message.pData points into the copied struct
-      if (src.message.pData === src.message_buf) {
+      if (src.message.pData === src.message_buf && src.message_buf !== null) {
         this.message.pData = this.message_buf
       }
       this.reliable_length = src.reliable_length
-      this.reliable_buf.set(src.reliable_buf)
       for (i = 0; i < MAX_STREAMS; i++) {
         this.waitlist[i] = src.waitlist[i]
         this.reliable_fragment[i] = src.reliable_fragment[i]
@@ -289405,9 +290335,14 @@
       this.client = null
       this.pfnBlockSize = null
       this.message.clear()
-      netchan_zerobytes(this.message_buf)
+      // JS: a buffer not made yet is all zeros (see the constructor)
+      if (this.message_buf !== null) {
+        netchan_zerobytes(this.message_buf)
+      }
       this.reliable_length = 0
-      netchan_zerobytes(this.reliable_buf)
+      if (this.reliable_buf !== null) {
+        netchan_zerobytes(this.reliable_buf)
+      }
       for (i = 0; i < MAX_STREAMS; i++) {
         this.waitlist[i] = null
         this.reliable_fragment[i] = 0
@@ -289597,8 +290532,11 @@
       0x00, 0x00, 0x01,
     ]
 
+    // JS: data starts empty and grows to the longest packet the slot gets
+    // (NET_SendLoopPacket), up to the NET_MAX_MESSAGE bytes of C: only its first
+    // datalen bytes are read. The 8 slots took 1.5 MB, for packets of a few KB.
     function net_loopmsg_t() {
-      this.data = new Uint8Array(NET_MAX_MESSAGE)
+      this.data = new Uint8Array(0)
       this.datalen = 0
     }
 
@@ -290280,6 +291218,13 @@
       var j
 
       loop.send = loop.send + 1
+
+      // JS: the buffer of the slot grows (see net_loopmsg_t)
+      if (loop.msgs[i].data.length < length) {
+        loop.msgs[i].data = new Uint8Array(
+          Math.min(Math.max(length, 2 * loop.msgs[i].data.length), NET_MAX_MESSAGE)
+        )
+      }
 
       if (typeof data === "string") {
         for (j = 0; j < length; j++) {
@@ -292282,6 +293227,7 @@
       chan.cookie[0] = 0
       chan.cookie[1] = 0
 
+      netchan_allocbufs(chan) // JS: the buffers are made here (see netchan_t)
       MSG_Init(chan.message, "NetData", chan.message_buf, chan.message_buf.length)
     }
 
@@ -293758,6 +294704,12 @@
     // JS: the big local buffers of C, made once
     var Netchan_TransmitBits_send_buf = new Uint8Array(NET_MAX_MESSAGE)
     var Netchan_TransmitBits_filebuffer = new Uint8Array(NET_MAX_FRAGMENT)
+    // JS only: the bytes at the start of send_buf that the last call may have
+    // written; the rest is still zero. Each call clears only them, which leaves
+    // the buffer as C's memset of the whole 192 KB does, without touching the
+    // rest of it (kept in memory once touched) several times a frame. A new
+    // buffer is all zeros.
+    var Netchan_TransmitBits_send_used = 0
 
     // JS: length is in bits, data a Uint8Array (or null when length is 0)
     function Netchan_TransmitBits(chan, length, data) {
@@ -293965,7 +294917,11 @@
         }
       }
 
-      Q_fill(send_buf, 0)
+      // JS: memset( send_buf, 0, sizeof( send_buf )): only the bytes the last
+      // call wrote can be other than zero (see Netchan_TransmitBits_send_used).
+      // Until this call ends, every byte counts as written.
+      Q_fill(send_buf, 0, 0, Netchan_TransmitBits_send_used)
+      Netchan_TransmitBits_send_used = NET_MAX_MESSAGE
       MSG_Init(send, "NetSend", send_buf, send_buf.length)
 
       // prepare the packet header
@@ -294091,6 +295047,11 @@
           splitsize
         )
       }
+
+      // JS: the last write to send_buf. A write of n bits may also set bits
+      // after them in the dword that holds its last bit (MSG_WriteUBitLong), so
+      // the written bytes end at the end of that dword.
+      Netchan_TransmitBits_send_used = PAD_NUMBER(MSG_GetNumBytesWritten(send), 4)
 
       if (SV_Active() && sv_lan.value && sv_lan_rate.value > 1000.0) {
         fRate = Q_fround(1.0 / sv_lan_rate.value)
@@ -298297,7 +299258,9 @@
       this.ping_time = 0
 
       this.clientdata = new clientdata_t()
-      this.weapondata = Q_array(MAX_LOCAL_WEAPONS, function () {
+      // JS: weapon_data_t[MAX_LOCAL_WEAPONS], its first LOCAL_WEAPONS_MADE
+      // structs (the others at their first use, see local_state_t)
+      this.weapondata = Q_array(LOCAL_WEAPONS_MADE, function () {
         return new weapon_data_t()
       })
 
@@ -298308,7 +299271,7 @@
       this.senttime = src.senttime
       this.ping_time = src.ping_time
       this.clientdata.copyFrom(src.clientdata)
-      Q_copyarray(this.weapondata, src.weapondata)
+      Q_copylazy(this.weapondata, src.weapondata, weapon_data_t)
       this.num_entities = src.num_entities
       this.first_entity = src.first_entity
     }
@@ -298346,7 +299309,9 @@
 
       this.netchan = new netchan_t()
       this.datagram = new sizebuf_t() // the datagram is written to by sound calls, prints, temp ents, etc.
-      this.datagram_buf = new Uint8Array(MAX_DATAGRAM) // it can be harmlessly overflowed.
+      // JS: datagram_buf is made by SV_ConnectClient, null before: only the
+      // clients that connect (not the bots, nor the free slots) use it
+      this.datagram_buf = null // it can be harmlessly overflowed.
 
       this.chokecount = 0 // number of messages rate supressed
       this.delta_sequence = 0 // -1 = no compression.
@@ -298384,7 +299349,9 @@
       this.resourcelist_next_changetime = 0
 
       this.frames = null // updates can be delta'd from here (JS: an Array of client_frame_t)
-      this.events = new event_state_t() // delta-updated events cycle
+      // JS: events is made at its first use (SV_WebClientEvents), zeroed: only
+      // the clients the server sends to use it, never a bot or a free slot
+      this.events = null // delta-updated events cycle
     }
     sv_client_t.prototype.copyFrom = function (src) {
       this.state = src.state
@@ -298402,7 +299369,15 @@
       this.userid = src.userid
       this.netchan.copyFrom(src.netchan)
       this.datagram.copyFrom(src.datagram)
-      this.datagram_buf.set(src.datagram_buf)
+      // JS: a buffer not made yet is all zeros
+      if (src.datagram_buf !== null) {
+        if (this.datagram_buf === null) {
+          this.datagram_buf = new Uint8Array(MAX_DATAGRAM)
+        }
+        this.datagram_buf.set(src.datagram_buf)
+      } else if (this.datagram_buf !== null) {
+        netchan_zerobytes(this.datagram_buf)
+      }
       this.chokecount = src.chokecount
       this.delta_sequence = src.delta_sequence
       this.next_messagetime = src.next_messagetime
@@ -298432,7 +299407,12 @@
       this.overflow_warn_time = src.overflow_warn_time
       this.resourcelist_next_changetime = src.resourcelist_next_changetime
       this.frames = src.frames
-      this.events.copyFrom(src.events)
+      // JS: events not made are zero (see the constructor)
+      if (src.events) {
+        SV_WebClientEvents(this).copyFrom(src.events)
+      } else if (this.events) {
+        this.events.clear()
+      }
     }
     // JS: keeps index (see the constructor)
     sv_client_t.prototype.clear = function () {
@@ -298451,7 +299431,9 @@
       this.userid = 0
       this.netchan.clear()
       this.datagram.clear()
-      netchan_zerobytes(this.datagram_buf) // JS: native copy (see netchan.h.js)
+      if (this.datagram_buf !== null) {
+        netchan_zerobytes(this.datagram_buf) // JS: native copy (see netchan.h.js)
+      }
       this.chokecount = 0
       this.delta_sequence = 0
       this.next_messagetime = 0
@@ -298481,7 +299463,17 @@
       this.overflow_warn_time = 0
       this.resourcelist_next_changetime = 0
       this.frames = null
-      this.events.clear()
+      if (this.events) {
+        this.events.clear()
+      }
+    }
+
+    // JS only: the events of a client, made at their first use (see sv_client_t)
+    function SV_WebClientEvents(cl) {
+      if (!cl.events) {
+        cl.events = new event_state_t()
+      }
+      return cl.events
     }
 
     /*
@@ -298795,6 +299787,10 @@
 
     function SV_EdictNum(n) {
       if (n >= 0 && n < FI.GameInfo.max_edicts) {
+        // JS: an edict not made yet is made now (see SV_LoadProgs)
+        if (n >= svgame.edicts.length) {
+          SV_WebMakeEdicts(n + 1)
+        }
         return svgame.edicts[n]
       }
       return null
@@ -298969,10 +299965,14 @@
       this.valid = 0 // qboolean
       this.choked = 0 // qboolean
       this.clientdata = new clientdata_t() // clientdata_t
-      this.playerstate = Q_array(MAX_CLIENTS, function () {
-        return new entity_state_t()
-      }) // entity_state_t[MAX_CLIENTS]
-      this.weapondata = Q_array(MAX_LOCAL_WEAPONS, function () {
+      // JS: made at first use (Q_lazyat, see PORTING.md, "Structs"): C has
+      // MAX_CLIENTS states in each of the CL_UPDATE_BACKUP frames, but only
+      // the players of the game are written. Code that only reads it uses
+      // CL_FramePlayerState (cl_frame.js).
+      this.playerstate = [] // entity_state_t[MAX_CLIENTS]
+      // JS: its first LOCAL_WEAPONS_MADE structs, the others at their first
+      // use (see local_state_t)
+      this.weapondata = Q_array(LOCAL_WEAPONS_MADE, function () {
         return new weapon_data_t()
       }) // weapon_data_t[MAX_LOCAL_WEAPONS]
       this.graphdata = new netbandwidthgraph_t() // netbandwidthgraph_t
@@ -298987,8 +299987,8 @@
       this.valid = src.valid
       this.choked = src.choked
       this.clientdata.copyFrom(src.clientdata)
-      Q_copyarray(this.playerstate, src.playerstate)
-      Q_copyarray(this.weapondata, src.weapondata)
+      Q_copylazy(this.playerstate, src.playerstate, entity_state_t)
+      Q_copylazy(this.weapondata, src.weapondata, weapon_data_t)
       this.graphdata.copyFrom(src.graphdata)
       Q_copyarray(this.flags, src.flags)
       this.num_entities = src.num_entities
@@ -299806,9 +300806,11 @@
       }) // cl_user_message_t[MAX_USER_MESSAGES]
       this.events = Q_array(MAX_EVENTS, null) // cl_user_event_t *[MAX_EVENTS]
       this.cdtracks = Q_array(MAX_CDTRACKS, "") // string[MAX_CDTRACKS]
-      this.sprites = Q_array(MAX_CLIENT_SPRITES, function () {
-        return new model_t()
-      }) // model_t[MAX_CLIENT_SPRITES]
+      // JS: model_t[MAX_CLIENT_SPRITES], each made at its first use
+      // (CL_SpriteAt, cl_game.js), as untouched static memory of C costs
+      // nothing: a game loads about 50 sprites. A slot not made yet is null, an
+      // empty model (NL_UNREFERENCED, no name).
+      this.sprites = Q_array(MAX_CLIENT_SPRITES, null)
       this.viewport = [0, 0, 0, 0] // int[4]
       this.ds = new client_draw_t() // client_draw_t
       this.fade = new screenfade_t() // screenfade_t
@@ -299857,7 +300859,17 @@
         this.events[i] = src.events[i]
       }
       Q_copyarray(this.cdtracks, src.cdtracks)
-      Q_copyarray(this.sprites, src.sprites)
+      // JS: the models made (see the constructor)
+      for (i = 0; i < this.sprites.length; i++) {
+        if (src.sprites[i] !== null) {
+          if (this.sprites[i] === null) {
+            this.sprites[i] = new model_t()
+          }
+          this.sprites[i].copyFrom(src.sprites[i])
+        } else if (this.sprites[i] !== null) {
+          this.sprites[i].clear()
+        }
+      }
       Q_copyarray(this.viewport, src.viewport)
       this.ds.copyFrom(src.ds)
       this.fade.copyFrom(src.fade)
@@ -299897,7 +300909,12 @@
       Q_cleararray(this.msg, 0)
       Q_fill(this.events, null)
       Q_cleararray(this.cdtracks, "")
-      Q_cleararray(this.sprites, 0)
+      // JS: the models made (see the constructor)
+      for (var i = 0; i < this.sprites.length; i++) {
+        if (this.sprites[i] !== null) {
+          this.sprites[i].clear()
+        }
+      }
       Q_cleararray(this.viewport, 0)
       this.ds.clear()
       this.fade.clear()
@@ -300306,7 +301323,8 @@
         return null
       }
 
-      return clgame.entities[index]
+      // JS: clgame.entities + index, made at its first use (cl_entity_at)
+      return cl_entity_at(clgame.entities, index)
     }
 
     function CL_GetEntityByIndex(index) {
@@ -300319,7 +301337,8 @@
         return null
       }
 
-      return clgame.entities[index]
+      // JS: clgame.entities + index, made at its first use (cl_entity_at)
+      return cl_entity_at(clgame.entities, index)
     }
 
     function CL_ModelHandle(modelindex) {
@@ -300778,7 +301797,8 @@
         return null
       }
 
-      return cl.frames[cl.parsecountmod].playerstate[index]
+      // JS: made at first use (see frame_t)
+      return Q_lazyat(cl.frames[cl.parsecountmod].playerstate, index, entity_state_t)
     }
 
     function pfnImage_GetPFDesc(idx) {
@@ -301149,13 +302169,16 @@
       // as in C (the last sprite is not freed here)
       for (i = 1; i < MAX_CLIENT_SPRITES; i++) {
         mod = clgame.sprites[i - 1]
-        if (!mod.name) {
+        // JS: a model not made yet has no name (see clgame_static_t)
+        if (mod === null || !mod.name) {
           continue
         }
         Mod_FreeModel(mod)
       }
       for (i = 0; i < clgame.sprites.length; i++) {
-        clgame.sprites[i].clear()
+        if (clgame.sprites[i] !== null) {
+          clgame.sprites[i].clear()
+        }
       }
 
       // correctly free all models before render unload
@@ -302603,9 +303626,16 @@
     // JS: the heads of the lists are one element arrays: HUD_TempEntUpdate of
     // the client gets them as TEMPENTITY ** and works on the same heads as the
     // engine, also when a callback allocates a tent during the update.
+    // JS: the pool makes its tempents at their first use: cl_tempents_made of
+    // them are made (the first ones of cl_tempents, an Array with holes). In C
+    // the tempents never used end the free list, in the order of the pool; here
+    // the null at the end of the free list stands for them, and
+    // CL_TempEntFreeHead makes the next one when the list has no other. A match
+    // uses a part of the 500 (2.3 KB each).
     var cl_active_tents = [null]
     var cl_free_tents = [null]
     var cl_tempents = null // entities pool
+    var cl_tempents_made = 0
 
     var cl_sprite_muzzleflash = Q_array(MAX_MUZZLEFLASH, null) // muzzle flashes
     var cl_sprite_ricochet = null
@@ -302743,14 +303773,44 @@
       // JS: GI->max_tents is the size of the pool
       max_tents = cl_tempents.length
 
-      for (i = 0; i < max_tents - 1; i++) {
-        cl_tempents[i].next = cl_tempents[i + 1]
+      // JS: only the tempents made so far. The next of the last one made is
+      // null, which stands for the ones not made yet, and CL_TempEntFreeHead
+      // gives them the trivial_accept of this loop when it makes them.
+      for (i = 0; i < max_tents - 1 && i < cl_tempents_made; i++) {
+        cl_tempents[i].next = i + 1 < cl_tempents_made ? cl_tempents[i + 1] : null
         cl_tempents[i].entity.trivial_accept = INVALID_HANDLE
       }
 
-      cl_tempents[max_tents - 1].next = null
-      cl_free_tents[0] = cl_tempents[0]
+      if (cl_tempents_made === max_tents) {
+        cl_tempents[max_tents - 1].next = null
+      }
+      cl_free_tents[0] = cl_tempents_made > 0 ? cl_tempents[0] : null
       cl_active_tents[0] = null
+    }
+
+    // JS only: the head of the free list, cl_free_tents[0]. When the list has
+    // no tempent and the pool has some not made yet, the first of them is made
+    // and becomes the head: C's free list goes on with them, in the order of the
+    // pool, zeroed but for the trivial_accept of CL_ClearTempEnts.
+    function CL_TempEntFreeHead() {
+      var pTemp
+
+      if (
+        !cl_free_tents[0] &&
+        cl_tempents &&
+        cl_tempents_made < cl_tempents.length
+      ) {
+        pTemp = new TEMPENTITY()
+        pTemp.index = cl_tempents_made // JS: pTemp - cl_tempents
+        if (cl_tempents_made < cl_tempents.length - 1) {
+          pTemp.entity.trivial_accept = INVALID_HANDLE
+        }
+        cl_tempents[cl_tempents_made] = pTemp
+        cl_tempents_made = cl_tempents_made + 1
+        cl_free_tents[0] = pTemp
+      }
+
+      return cl_free_tents[0]
     }
 
     /*
@@ -302761,12 +303821,10 @@
     */
     function CL_InitTempEnts() {
       // JS: Mem_Calloc( cls.mempool, sizeof( TEMPENTITY ) * GI->max_tents );
-      // GI is FI->GameInfo
-      cl_tempents = Q_array(FI.GameInfo.max_tents, function (i) {
-        var pTemp = new TEMPENTITY()
-        pTemp.index = i // JS: pTemp - cl_tempents
-        return pTemp
-      })
+      // GI is FI->GameInfo. The tempents are made at their first use
+      // (CL_TempEntFreeHead).
+      cl_tempents = new Array(FI.GameInfo.max_tents)
+      cl_tempents_made = 0
       CL_ClearTempEnts()
 
       // load tempent sprites (glowshell, muzzleflashes etc)
@@ -302782,6 +303840,7 @@
     function CL_FreeTempEnts() {
       // JS: Mem_Free drops the pool
       cl_tempents = null
+      cl_tempents_made = 0
     }
 
     /*
@@ -303033,7 +304092,8 @@
     function CL_TempEntAlloc(org, pmodel) {
       var pTemp
 
-      if (!cl_free_tents[0]) {
+      // JS: CL_TempEntFreeHead is cl_free_tents, made at its first use
+      if (!CL_TempEntFreeHead()) {
         if (CL_TempEntAlloc_cl_lasttimewarn < host.realtime) {
           Con_DPrintf("Overflow %d temporary ents!\n", FI.GameInfo.max_tents)
           CL_TempEntAlloc_cl_lasttimewarn = host.realtime + 1.0
@@ -303067,13 +304127,14 @@
     function CL_TempEntAllocHigh(org, pmodel) {
       var pTemp
 
-      if (!cl_free_tents[0]) {
+      // JS: CL_TempEntFreeHead is cl_free_tents, made at its first use
+      if (!CL_TempEntFreeHead()) {
         // no temporary ents free, so find the first active low-priority temp ent
         // and overwrite it.
         CL_FreeLowPriorityTempEnt()
       }
 
-      if (!cl_free_tents[0]) {
+      if (!CL_TempEntFreeHead()) {
         // didn't find anything? The tent list is either full of high-priority tents
         // or all tents in the list are still due to live for > 10 seconds.
         Con_DPrintf("Couldn't alloc a high priority TENT!\n")
@@ -309616,6 +310677,11 @@
     var cl_active_tracers = null
     var cl_free_particles = null
     var cl_particles = null // particle pool
+    // JS: the pool makes its particles at their first use, as the one of the
+    // tempents (cl_tent.js): cl_particles_made of them are made (the first ones
+    // of cl_particles, an Array with holes), and the null at the end of the free
+    // list stands for the others (CL_ParticleFreeHead).
+    var cl_particles_made = 0
     var cl_avelocities = Q_array(NUMVERTEXNORMALS, function () {
       return [0, 0, 0]
     })
@@ -309681,10 +310747,10 @@
       var i
 
       // JS: Mem_Calloc( cls.mempool, sizeof( particle_t ) * GI->max_particles );
-      // GI is FI->GameInfo
-      cl_particles = Q_array(FI.GameInfo.max_particles, function () {
-        return new particle_t()
-      })
+      // GI is FI->GameInfo. The particles are made at their first use
+      // (CL_ParticleFreeHead).
+      cl_particles = new Array(FI.GameInfo.max_particles)
+      cl_particles_made = 0
       CL_ClearParticles()
 
       // this is used for EF_BRIGHTFIELD
@@ -309716,15 +310782,37 @@
       // JS: GI->max_particles is the size of the pool
       max_particles = cl_particles.length
 
-      cl_free_particles = cl_particles[0]
+      cl_free_particles = cl_particles_made > 0 ? cl_particles[0] : null
       cl_active_particles = null
       cl_active_tracers = null
 
-      for (i = 0; i < max_particles - 1; i++) {
-        cl_particles[i].next = cl_particles[i + 1]
+      // JS: only the particles made so far. The next of the last one made is
+      // null, which stands for the ones not made yet (CL_ParticleFreeHead).
+      for (i = 0; i < max_particles - 1 && i < cl_particles_made; i++) {
+        cl_particles[i].next = i + 1 < cl_particles_made ? cl_particles[i + 1] : null
       }
 
-      cl_particles[max_particles - 1].next = null
+      if (cl_particles_made === max_particles) {
+        cl_particles[max_particles - 1].next = null
+      }
+    }
+
+    // JS only: the head of the free list, cl_free_particles. When the list has
+    // no particle and the pool has some not made yet, the first of them is made,
+    // zeroed, and becomes the head: C's free list goes on with them, in the
+    // order of the pool.
+    function CL_ParticleFreeHead() {
+      if (
+        !cl_free_particles &&
+        cl_particles &&
+        cl_particles_made < cl_particles.length
+      ) {
+        cl_free_particles = new particle_t()
+        cl_particles[cl_particles_made] = cl_free_particles
+        cl_particles_made = cl_particles_made + 1
+      }
+
+      return cl_free_particles
     }
 
     /*
@@ -309736,6 +310824,7 @@
     function CL_FreeParticles() {
       // JS: Mem_Free drops the pool
       cl_particles = null
+      cl_particles_made = 0
     }
 
     /*
@@ -309748,7 +310837,8 @@
     function CL_AllocParticleFast() {
       var p = null
 
-      if (cl_free_particles) {
+      // JS: CL_ParticleFreeHead is cl_free_particles, made at its first use
+      if (CL_ParticleFreeHead()) {
         p = cl_free_particles
         cl_free_particles = p.next
       }
@@ -309775,7 +310865,8 @@
         return null
       }
 
-      if (!cl_free_particles) {
+      // JS: CL_ParticleFreeHead is cl_free_particles, made at its first use
+      if (!CL_ParticleFreeHead()) {
         if (cl_lasttimewarn < host.realtime) {
           // don't spam about overflow
           Con_DPrintf(S_ERROR + "Overflow %d particles\n", FI.GameInfo.max_particles)
@@ -309825,7 +310916,8 @@
         return null
       }
 
-      if (!cl_free_particles) {
+      // JS: CL_ParticleFreeHead is cl_free_particles, made at its first use
+      if (!CL_ParticleFreeHead()) {
         if (cl_lasttimewarn < host.realtime) {
           // don't spam about overflow
           Con_DPrintf(S_ERROR + "Overflow %d tracers\n", FI.GameInfo.max_particles)
@@ -312037,7 +313129,8 @@
 
         count = count + 1
 
-        if (!cl_free_particles) {
+        // JS: CL_ParticleFreeHead is cl_free_particles, made at its first use
+        if (!CL_ParticleFreeHead()) {
           Con_Printf(S_ERROR + "not enough free particles!\n")
           break
         }
@@ -312257,6 +313350,7 @@
       var pcd
       var dt
       var delta
+      var ent
 
       VectorClear(velocity)
 
@@ -312268,20 +313362,16 @@
         pcd = cl.frames[cl.parsecountmod].clientdata
         VectorCopy(pcd.velocity, velocity)
       } else {
-        dt =
-          clgame.entities[idx].curstate.animtime -
-          clgame.entities[idx].prevstate.animtime
+        // JS: ent is clgame.entities[idx], made at its first use (cl_entity_at)
+        ent = cl_entity_at(clgame.entities, idx)
+        dt = ent.curstate.animtime - ent.prevstate.animtime
 
         if (dt !== 0.0) {
           delta = [0, 0, 0]
-          VectorSubtract(
-            clgame.entities[idx].curstate.velocity,
-            clgame.entities[idx].prevstate.velocity,
-            delta
-          )
+          VectorSubtract(ent.curstate.velocity, ent.prevstate.velocity, delta)
           VectorScale(delta, 1.0 / dt, velocity)
         } else {
-          VectorCopy(clgame.entities[idx].curstate.velocity, velocity)
+          VectorCopy(ent.curstate.velocity, velocity)
         }
       }
     }
@@ -313838,6 +314928,18 @@
       VectorCopy(origin, ent.origin)
     }
 
+    // JS only: the state of player i in frame, for code that only reads it.
+    // frame.playerstate makes its states at first use (see frame_t): one it
+    // has not made yet is a zero state, as the never written one of C.
+    var cl_frame_nullplayerstate = new entity_state_t() // never written
+
+    function CL_FramePlayerState(frame, i) {
+      if (i < frame.playerstate.length) {
+        return frame.playerstate[i]
+      }
+      return cl_frame_nullplayerstate
+    }
+
     /*
     =================
     CL_ProcessPlayerState
@@ -313846,7 +314948,12 @@
     =================
     */
     function CL_ProcessPlayerState(playerindex, state) {
-      var ps = cl.frames[cl.parsecountmod].playerstate[playerindex]
+      // JS: made at first use (see frame_t)
+      var ps = Q_lazyat(
+        cl.frames[cl.parsecountmod].playerstate,
+        playerindex,
+        entity_state_t
+      )
       ps.number = state.number
       ps.messagenum = cl.parsecount
       ps.msg_time = cl.mtime[0]
@@ -313893,7 +315000,8 @@
         state.msg_time = cl.mtime[0]
 
         // mark all the players
-        var ent = clgame.entities[state.number]
+        // JS: &clgame.entities[state->number], made at its first use
+        var ent = cl_entity_at(clgame.entities, state.number)
         ent.player = CL_IsPlayerIndex(state.number)
 
         if (state.number === cl.playernum + 1) {
@@ -314031,10 +315139,8 @@
       var alive = true
 
       // alloc next slot to store update
-      // JS: first the objects of the slots, if needed (see cl_packet_states)
-      if (cls.next_client_entities - cl_packet_oldest >= cl_packet_states) {
-        CL_ReservePacketStates()
-      }
+      // JS: first the object of the slot (see cl_packet_states)
+      CL_ReservePacketStates()
       state = cls.packet_entities[cls.next_client_entities % cls.num_client_entities]
       if (CL_IsPlayerIndex(newnum)) {
         delta_type = DELTA_PLAYER
@@ -314340,9 +315446,9 @@
       }
 
       // check all the clients but add only visible
-      // JS: state walks frame.playerstate with i
+      // JS: state walks frame.playerstate with i (read only, see frame_t)
       for (i = 0; i < MAX_CLIENTS; i++) {
-        state = frame.playerstate[i]
+        state = CL_FramePlayerState(frame, i)
 
         if (state.messagenum !== cl.parsecount) {
           continue // not present this frame
@@ -314352,7 +315458,8 @@
           continue
         }
 
-        ent = clgame.entities[i + 1]
+        // JS: &clgame.entities[i + 1], made at its first use (cl_entity_at)
+        ent = cl_entity_at(clgame.entities, i + 1)
 
         // fixup the player indexes...
         if (ent.index !== i + 1) {
@@ -315819,7 +316926,8 @@
 
       cdat = new client_data_t()
       VectorCopy(cl.viewangles, cdat.viewangles)
-      VectorCopy(clgame.entities[cl.viewentity].origin, cdat.origin)
+      // JS: clgame.entities[cl.viewentity], made at its first use (cl_entity_at)
+      VectorCopy(cl_entity_at(clgame.entities, cl.viewentity).origin, cdat.origin)
       cdat.iWeaponBits = cl.local.weapons
       cdat.fov = cl.local.scr_fov
 
@@ -320040,13 +321148,13 @@
       this.sent = false
     }
 
-    var netstat_packet_latency = Q_array(NET_TIMINGS, function () {
-      return new packet_latency_t()
-    })
+    // JS: the three arrays of NET_TIMINGS structs (netstat_packet_latency,
+    // netstat_cmdinfo, netstat_graph) are made, zeroed, when the graph is
+    // first drawn (NetGraph_WebAlloc): net_graph is 0 unless the player sets
+    // it, and C's static arrays cost nothing until then.
+    var netstat_packet_latency = null
 
-    var netstat_cmdinfo = Q_array(NET_TIMINGS, function () {
-      return new cmdinfo_t()
-    })
+    var netstat_cmdinfo = null
 
     // JS: byte netcolors[NETGRAPH_NET_COLORS + NETGRAPH_LERP_HEIGHT][4]
     var netcolors = Q_array(
@@ -320067,13 +321175,27 @@
     var sendcolor = [88, 29, 130, 255]
     var holdcolor = [255, 0, 0, 200]
     var extrap_base_color = [255, 255, 255, 255]
-    var netstat_graph = Q_array(NET_TIMINGS, function () {
-      return new netbandwidthgraph_t()
-    })
+    var netstat_graph = null
     var packet_loss = 0
     var packet_choke = 0
     var framerate = 0.0
     var maxmsgbytes = 0
+
+    // JS only: makes the arrays of the graph (see netstat_packet_latency).
+    function NetGraph_WebAlloc() {
+      if (netstat_graph !== null) {
+        return
+      }
+      netstat_packet_latency = Q_array(NET_TIMINGS, function () {
+        return new packet_latency_t()
+      })
+      netstat_cmdinfo = Q_array(NET_TIMINGS, function () {
+        return new cmdinfo_t()
+      })
+      netstat_graph = Q_array(NET_TIMINGS, function () {
+        return new netbandwidthgraph_t()
+      })
+    }
 
     /*
     ==========
@@ -320828,6 +321950,8 @@
       if (net_scale.value <= 0) {
         Cvar_SetValue("net_scale", 0.1)
       }
+
+      NetGraph_WebAlloc() // JS only
 
       NetGraph_GetScreenPos(rect, w, x, y)
 
@@ -321676,7 +322800,8 @@
       // this probably better hook CL_AddVisibleEntities
       // as entities might get added by client.dll
       for (var i = 0; i < clgame.maxEntities; i++) {
-        var ent = clgame.entities[i]
+        // JS: &clgame.entities[i], made at its first use (cl_entity_at)
+        var ent = cl_entity_at(clgame.entities, i)
         var msg
         var screen = [0, 0, 0]
 
@@ -329019,7 +330144,8 @@
 
       if (clgame.entities) {
         // check if we have entities, legacy protocol support kinda breaks this logic
-        worldmodel = clgame.entities[0]
+        // JS: made at its first use (cl_entity_at)
+        worldmodel = cl_entity_at(clgame.entities, 0)
 
         worldmodel.curstate.modelindex = 1 // world model
         worldmodel.curstate.solid = SOLID_BSP
@@ -329035,54 +330161,60 @@
     }
 
     // JS only: cls.packet_entities has the C size and the C indexes, but its
-    // slots share cl_packet_states objects: slot i holds the object of slot
-    // i % cl_packet_states (both sizes are powers of two). C keeps the
-    // entities of CL_UPDATE_BACKUP frames of up to NUM_PACKET_ENTITIES each
-    // (16384 states, 13 MB of objects here), but the frames of cl.frames hold
-    // about a thousand on de_dust2. Before a write would take the object of
-    // an entity that a frame of cl.frames holds (from cl_packet_oldest on),
-    // CL_DeltaEntity makes the objects more, up to the C size. So every state
-    // that the C code reads is the one that C reads.
-    var CL_PACKET_STATES = 256 // the objects of a new buffer
-    var cl_packet_states = 0
+    // slots share the objects of cl_packet_states. C keeps the entities of
+    // CL_UPDATE_BACKUP frames of up to NUM_PACKET_ENTITIES each (16384
+    // states, 13 MB of objects here), but the frames of cl.frames hold about
+    // 1,500 on de_dust2. Before C writes the slot of a new entity,
+    // CL_DeltaEntity gives it the object written the longest ago (the
+    // objects are taken in turn), or a new one when a frame of cl.frames
+    // still holds the entity of that object (from cl_packet_oldest on), up to
+    // one object a slot, as C. So every state that the C code reads is the
+    // one that C reads, and there are as many objects as the frames need.
+    var CL_PACKET_STATES = 256 // the objects of a new buffer (more than 63:
+    // MSG_ReadDeltaEntity reads up to 63 entities back as a baseline)
+    var cl_packet_states = [] // the objects, in the order they are taken
+    var cl_packet_next = 0 // the next one: taken cl_packet_states.length ago
+    var cl_packet_taken = -1 // the entity whose slot was given its object
     var cl_packet_oldest = 0 // the first entity of the oldest frame of cl.frames
 
-    // JS only: gives cls.packet_entities size objects (see cl_packet_states).
-    // The entities of the last cl_packet_states slots keep their states.
-    function CL_SetPacketStates(size) {
-      var states = Q_array(size, null)
+    // JS only: the objects of a new cls.packet_entities (see
+    // cl_packet_states): slot i holds the object i % CL_PACKET_STATES.
+    function CL_SetPacketStates() {
       var i
 
-      i = Q_max(0, cls.next_client_entities - cl_packet_states)
-      for (; i < cls.next_client_entities; i++) {
-        states[i % size] = cls.packet_entities[i % cls.num_client_entities]
-      }
-      for (i = 0; i < size; i++) {
-        if (states[i] === null) {
-          states[i] = new entity_state_t()
-        }
-      }
+      cl_packet_states = Q_array(CL_PACKET_STATES, function () {
+        return new entity_state_t()
+      })
       for (i = 0; i < cls.num_client_entities; i++) {
-        cls.packet_entities[i] = states[i % size]
+        cls.packet_entities[i] = cl_packet_states[i % CL_PACKET_STATES]
       }
-      cl_packet_states = size
+      cl_packet_next = cls.next_client_entities % CL_PACKET_STATES
+      cl_packet_taken = -1
     }
 
-    // JS only: makes the objects of cls.packet_entities twice as many, up to
-    // the C size, until the entity of cls.next_client_entities can be written
-    // without taking the object of an entity of cl.frames.
+    // JS only: gives the slot of the entity cls.next_client_entities its
+    // object (see cl_packet_states). C may write a slot again (an entity that
+    // is not added): it keeps its object.
     function CL_ReservePacketStates() {
-      var size = cl_packet_states
+      var size = cl_packet_states.length
+      var state
 
-      while (
+      if (cl_packet_taken === cls.next_client_entities) {
+        return
+      }
+      state = cl_packet_states[cl_packet_next]
+      if (
         size < cls.num_client_entities &&
-        cls.next_client_entities - cl_packet_oldest >= size
+        cls.next_client_entities - size >= cl_packet_oldest
       ) {
-        size = size * 2
+        // a frame holds the entity of that object: one object more
+        state = new entity_state_t()
+        cl_packet_states.splice(cl_packet_next, 0, state)
+        size = size + 1
       }
-      if (size !== cl_packet_states) {
-        CL_SetPacketStates(size)
-      }
+      cls.packet_entities[cls.next_client_entities % cls.num_client_entities] = state
+      cl_packet_next = (cl_packet_next + 1) % size
+      cl_packet_taken = cls.next_client_entities
     }
 
     // JS only: cl_packet_oldest while newframe is parsed (the old entities of
@@ -329110,7 +330242,6 @@
 
     function CL_InitEdicts(maxclients) {
       var old
-      var i
 
       if (!clgame.mempool) {
         return // Host_Error without client
@@ -329126,17 +330257,14 @@
       old = cls.packet_entities
       if (!old || old.length !== cls.num_client_entities) {
         cls.packet_entities = Q_array(cls.num_client_entities, null)
-        cl_packet_states = 0
-        CL_SetPacketStates(CL_PACKET_STATES)
+        CL_SetPacketStates()
       }
 
-      // JS: Mem_Calloc of the cl_entity_t array; each entity gets its index
-      // (see the notes of E5: clgame.entities[i].index is i)
+      // JS: Mem_Calloc of the cl_entity_t array: an Array with holes, whose
+      // entities are made zeroed at their first use (cl_entity_at), where each
+      // gets its index (see the notes of E5: clgame.entities[i].index is i). A
+      // match uses one or two hundred of the 1800: making them all took 3.5 MB.
       clgame.entities = new Array(clgame.maxEntities)
-      for (i = 0; i < clgame.maxEntities; i++) {
-        clgame.entities[i] = new cl_entity_t()
-        clgame.entities[i].index = i
-      }
       clgame.static_entities = null // will be initialized later
       clgame.numStatics = 0
 
@@ -329192,12 +330320,26 @@
     function CL_ClearSpriteTextures() {
       var i
       for (i = 1; i < MAX_CLIENT_SPRITES; i++) {
-        if (clgame.sprites[i].needload === NL_UNREFERENCED) {
+        // JS: a model not made yet is NL_UNREFERENCED (see clgame_static_t)
+        if (
+          clgame.sprites[i] === null ||
+          clgame.sprites[i].needload === NL_UNREFERENCED
+        ) {
           continue
         }
 
         clgame.sprites[i].needload = NL_FREE_UNUSED
       }
+    }
+
+    // JS only: &clgame.sprites[i], made at its first use (see clgame_static_t).
+    function CL_SpriteAt(i) {
+      var mod = clgame.sprites[i]
+      if (mod === null) {
+        mod = new model_t()
+        clgame.sprites[i] = mod
+      }
+      return mod
     }
 
     // it's a Valve default value for LoadMapSprite (probably must be power of two)
@@ -329459,7 +330601,8 @@
 
       for (i = 0; i < MAX_CLIENT_SPRITES; i++) {
         mod = clgame.sprites[i]
-        if (!Q_stricmp(mod.name, name)) {
+        // JS: a model not made yet has no name (see clgame_static_t)
+        if (mod !== null && !Q_stricmp(mod.name, name)) {
           if (mod.needload === NL_NEEDS_LOADED) {
             if (CL_LoadHudSprite(name, mod, type, texFlags)) {
               return mod
@@ -329479,7 +330622,7 @@
 
       // JS: mod walks clgame.sprites from start
       for (i = 0; i < MAX_CLIENT_SPRITES / 2; i++) {
-        mod = clgame.sprites[start + i]
+        mod = CL_SpriteAt(start + i)
         if (mod.needload === NL_UNREFERENCED) {
           break // this is a valid spot
         }
@@ -329567,7 +330710,7 @@
         return null // bad image
       }
 
-      mod = clgame.sprites[index]
+      mod = CL_SpriteAt(index)
 
       if (mod.needload === NL_NEEDS_LOADED) {
         type = FBitSet(mod.flags, MODEL_CLIENT) ? SPR_HUDSPRITE : SPR_MAPSPRITE
@@ -330331,8 +331474,9 @@
     =============
     */
     function pfnIsNoClipping() {
-      return cl.frames[cl.parsecountmod].playerstate[cl.playernum].movetype ===
-        MOVETYPE_NOCLIP
+      // JS: read only (see frame_t)
+      return CL_FramePlayerState(cl.frames[cl.parsecountmod], cl.playernum)
+        .movetype === MOVETYPE_NOCLIP
         ? 1
         : 0
     }
@@ -330664,9 +331808,11 @@
     */
     function pfnIndexFromTrace(pTrace) {
       // Velaron: pTrace->ent < clgame.pmove->numphysent breaks compatibility with mods that call the function after CL_PopPMStates
-      if (pTrace.ent >= 0 && pTrace.ent < clgame.pmove.physents.length) {
+      // JS: ARRAYSIZE( clgame.pmove->physents ) is MAX_PHYSENTS; the structs are
+      // made at their first use (Q_lazyat, see playermove_t)
+      if (pTrace.ent >= 0 && pTrace.ent < MAX_PHYSENTS) {
         // return cl.entities number
-        return clgame.pmove.physents[pTrace.ent].info
+        return Q_lazyat(clgame.pmove.physents, pTrace.ent, physent_t).info
       }
 
       return -1
@@ -332952,18 +334098,33 @@
     ====================
     */
     // JS: CL_Scissor (cl_game.c) changes its arguments through pointers: they
-    // are one element arrays here
+    // are one element arrays here, made once (the menu draws its pictures and
+    // letters with it every frame; nothing it calls draws a picture of the menu)
+    var PIC_DrawGeneric_s1 = [0]
+    var PIC_DrawGeneric_s2 = [0]
+    var PIC_DrawGeneric_t1 = [0]
+    var PIC_DrawGeneric_t2 = [0]
+    var PIC_DrawGeneric_w = [0]
+    var PIC_DrawGeneric_h = [0]
+    var PIC_DrawGeneric_px = [0]
+    var PIC_DrawGeneric_py = [0]
+    var PIC_DrawGeneric_pwidth = [0]
+    var PIC_DrawGeneric_pheight = [0]
+
     function PIC_DrawGeneric(x, y, width, height, prc) {
-      var s1 = [0]
-      var s2 = [0]
-      var t1 = [0]
-      var t2 = [0]
-      var w = [0]
-      var h = [0]
-      var px = [x]
-      var py = [y]
-      var pwidth
-      var pheight
+      var s1 = PIC_DrawGeneric_s1
+      var s2 = PIC_DrawGeneric_s2
+      var t1 = PIC_DrawGeneric_t1
+      var t2 = PIC_DrawGeneric_t2
+      var w = PIC_DrawGeneric_w
+      var h = PIC_DrawGeneric_h
+      var px = PIC_DrawGeneric_px
+      var py = PIC_DrawGeneric_py
+      var pwidth = PIC_DrawGeneric_pwidth
+      var pheight = PIC_DrawGeneric_pheight
+
+      px[0] = x
+      py[0] = y
 
       // assume we get sizes from image
       R_GetTextureParms(w, h, gameui.ds.gl_texturenum)
@@ -332989,8 +334150,8 @@
         height = h[0]
       }
 
-      pwidth = [width]
-      pheight = [height]
+      pwidth[0] = width
+      pheight[0] = height
 
       // pass scissor test if supposed
       if (!CL_Scissor(gameui.ds.scissor, px, py, pwidth, pheight, s1, t1, s2, t2)) {
@@ -334487,8 +335648,9 @@
       cmd = cl.parsecountmod
 
       // compare what the server returned with what we had predicted it to be
+      // JS: read only (see frame_t)
       VectorSubtract(
-        cl.frames[cmd].playerstate[cl.playernum].origin,
+        CL_FramePlayerState(cl.frames[cmd], cl.playernum).origin,
         cl.local.predicted_origins[frame],
         delta
       )
@@ -334522,7 +335684,7 @@
         }
 
         VectorCopy(
-          cl.frames[cmd].playerstate[cl.playernum].origin,
+          CL_FramePlayerState(cl.frames[cmd], cl.playernum).origin,
           cl.local.predicted_origins[frame]
         )
 
@@ -334550,7 +335712,8 @@
     */
     function CL_SetUpPlayerPrediction(dopred, bIncludeLocalClient) {
       for (var i = 0; i < MAX_CLIENTS; i++) {
-        var state = cl.frames[cl.parsecountmod].playerstate[i]
+        // JS: read only (see frame_t)
+        var state = CL_FramePlayerState(cl.frames[cl.parsecountmod], i)
         var player = cls.predicted_players[i]
 
         player.active = false
@@ -334720,7 +335883,8 @@
           (model.hulls[1].lastclipnode || model.type === mod_studio) &&
           clgame.pmove.numvisent < MAX_PHYSENTS
         ) {
-          pe = clgame.pmove.visents[clgame.pmove.numvisent]
+          // JS: made at its first use (Q_lazyat, see playermove_t)
+          pe = Q_lazyat(clgame.pmove.visents, clgame.pmove.numvisent, physent_t)
           CL_CopyEntityToPhysEnt(pe, state, true)
           clgame.pmove.numvisent = clgame.pmove.numvisent + 1
         }
@@ -334747,7 +335911,8 @@
             continue
           }
 
-          pe = clgame.pmove.moveents[clgame.pmove.nummoveent]
+          // JS: made at its first use (Q_lazyat, see playermove_t)
+          pe = Q_lazyat(clgame.pmove.moveents, clgame.pmove.nummoveent, physent_t)
           CL_CopyEntityToPhysEnt(pe, state, false)
           clgame.pmove.nummoveent = clgame.pmove.nummoveent + 1
         } else {
@@ -334760,7 +335925,8 @@
             continue
           }
 
-          pe = clgame.pmove.physents[clgame.pmove.numphysent]
+          // JS: made at its first use (Q_lazyat, see playermove_t)
+          pe = Q_lazyat(clgame.pmove.physents, clgame.pmove.numphysent, physent_t)
           CL_CopyEntityToPhysEnt(pe, state, false)
           clgame.pmove.numphysent = clgame.pmove.numphysent + 1
         }
@@ -334815,7 +335981,8 @@
       }
 
       for (var i = 0; i < MAX_CLIENTS; i++) {
-        var state = cl.frames[cl.parsecountmod].playerstate[i]
+        // JS: read only (see frame_t)
+        var state = CL_FramePlayerState(cl.frames[cl.parsecountmod], i)
         var player = cls.predicted_players[i]
         var pe
 
@@ -334842,7 +336009,8 @@
           break
         }
 
-        pe = clgame.pmove.physents[clgame.pmove.numphysent]
+        // JS: made at its first use (Q_lazyat, see playermove_t)
+        pe = Q_lazyat(clgame.pmove.physents, clgame.pmove.numphysent, physent_t)
         CL_CopyEntityToPhysEnt(pe, state, false)
         clgame.pmove.numphysent = clgame.pmove.numphysent + 1
 
@@ -335427,11 +336595,12 @@
         VectorCopy(frame.clientdata.origin, cl.simorg)
         VectorCopy(frame.clientdata.punchangle, cl.punchangle)
         VectorCopy(frame.clientdata.view_ofs, cl.viewheight)
-        cl.local.usehull = frame.playerstate[cl.playernum].usehull
+        // JS: read only (see frame_t)
+        cl.local.usehull = CL_FramePlayerState(frame, cl.playernum).usehull
         cl.local.waterlevel = frame.clientdata.waterlevel
 
         if (FBitSet(frame.clientdata.flags, FL_ONGROUND)) {
-          cl.local.onground = frame.playerstate[cl.playernum].onground
+          cl.local.onground = CL_FramePlayerState(frame, cl.playernum).onground
         } else {
           cl.local.onground = -1
         }
@@ -335439,8 +336608,10 @@
 
       from = cl.predicted_frames[cl.parsecountmod]
       from_cmd = cl.commands[cls.netchan.incoming_acknowledged & CL_UPDATE_MASK()]
-      Q_copyarray(from.weapondata, frame.weapondata)
-      from.playerstate.copyFrom(frame.playerstate[cl.playernum])
+      // JS: memcpy of weapon_data_t[MAX_LOCAL_WEAPONS] (see LOCAL_WEAPONS_MADE)
+      Q_copylazy(from.weapondata, frame.weapondata, weapon_data_t)
+      // JS: read only (see frame_t)
+      from.playerstate.copyFrom(CL_FramePlayerState(frame, cl.playernum))
       from.client.copyFrom(frame.clientdata)
       if (!frame.valid) {
         return
@@ -335503,7 +336674,8 @@
       if (!CL_IsPredicted()) {
         // keep onground actual
         if (FBitSet(frame.clientdata.flags, FL_ONGROUND)) {
-          cl.local.onground = frame.playerstate[cl.playernum].onground
+          // JS: read only (see frame_t)
+          cl.local.onground = CL_FramePlayerState(frame, cl.playernum).onground
         } else {
           cl.local.onground = -1
         }
@@ -339805,7 +340977,8 @@
       }
 
       clgame.oldmovevars.copyFrom(clgame.movevars)
-      clgame.entities[0].curstate.scale = clgame.movevars.waveHeight
+      // JS: clgame.entities[0], made at its first use (cl_entity_at)
+      cl_entity_at(clgame.entities, 0).curstate.scale = clgame.movevars.waveHeight
 
       // keep features an actual!
       clgame.movevars.features = host.features
@@ -340945,7 +342118,8 @@
           pwd = cl.predicted_frames[last_predicted].weapondata
           ppcd = cl.predicted_frames[last_predicted].client
 
-          ps = frame.playerstate[cl.playernum]
+          // JS: made at first use (see frame_t): the client library writes it
+          ps = Q_lazyat(frame.playerstate, cl.playernum, entity_state_t)
           wd = frame.weapondata
           pcd = frame.clientdata
         } else {
@@ -341005,9 +342179,7 @@
         from_wd = cl.frames[delta_sequence & CL_UPDATE_MASK()].weapondata
       } else {
         nullcd = new clientdata_t()
-        nullwd = Q_array(64, function () {
-          return new weapon_data_t()
-        })
+        nullwd = [] // JS: weapon_data_t[64], made at first use (Q_lazyat)
         from_cd = nullcd
         from_wd = nullwd
       }
@@ -341031,16 +342203,22 @@
         // read the weapon idx
         idx = MSG_ReadUBitLong(msg, weapon_bits)
 
+        // JS: the arrays make their structs at first use (LOCAL_WEAPONS_MADE)
         if (COM_IsGoldSrcProtocol(proto)) {
           Delta_ReadGSFields(
             msg,
             DT_WEAPONDATA_T,
-            from_wd[idx],
-            to_wd[idx],
+            Q_lazyat(from_wd, idx, weapon_data_t),
+            Q_lazyat(to_wd, idx, weapon_data_t),
             cl.mtime[0]
           )
         } else {
-          MSG_ReadWeaponData(msg, from_wd[idx], to_wd[idx], cl.mtime[0])
+          MSG_ReadWeaponData(
+            msg,
+            Q_lazyat(from_wd, idx, weapon_data_t),
+            Q_lazyat(to_wd, idx, weapon_data_t),
+            cl.mtime[0]
+          )
         }
       }
 
@@ -341686,7 +342864,8 @@
           return
         }
 
-        clgame.entities[0].model = cl.worldmodel
+        // JS: clgame.entities[0], made at its first use (cl_entity_at)
+        cl_entity_at(clgame.entities, 0).model = cl.worldmodel
 
         if (!cl.video_prepped && !cl.audio_prepped) {
           Con_Printf("Setting up renderer...\n")
@@ -341719,7 +342898,8 @@
           // clgame.sprites[i - 1]
           for (i = 1; i < MAX_CLIENT_SPRITES; i++) {
             mod = clgame.sprites[i - 1]
-            if (mod.needload === NL_FREE_UNUSED) {
+            // JS: a model not made yet is NL_UNREFERENCED (see clgame_static_t)
+            if (mod !== null && mod.needload === NL_FREE_UNUSED) {
               Mod_FreeModel(mod)
             }
           }
@@ -348926,6 +350106,7 @@
             f = FS_LoadFile(path, [0], false)
             if (f && f.length > 0) {
               success = format.loadfunc(path, f, f.length)
+              iff_buffer = null // JS: Mem_Free( f ), the WAV parser keeps no file
               Sound_WebUncache(path) // JS only: the file is read
             }
 
@@ -348937,6 +350118,7 @@
             f = FS_LoadFile(path, [0], false)
             if (f && f.length > 0) {
               success = format.loadfunc(path, f, f.length)
+              iff_buffer = null // JS: Mem_Free( f ), the WAV parser keeps no file
               Sound_WebUncache(path) // JS only: the file is read
             }
 
@@ -368358,9 +369540,9 @@
     // 3rdparty/library_suffix (COM_GenerateCommonLibraryName,
     // COM_StripIntelSuffix). The libraries are the modules of the joined file:
     // CS_GetLibrary(name) (shared/globals.js) gives the factory of the module
-    // for a C library file name, COM_LoadLibrary calls it (once per load) and
-    // returns the exports object (the instance handle), COM_GetProcAddress reads
-    // a member of it.
+    // for a C library file name, COM_LoadLibrary calls it and returns the
+    // exports object (the instance handle: made at the first load, the same at
+    // the next ones, CS_LibraryOnce), COM_GetProcAddress reads a member of it.
 
     var s_szLastError = "" // char[1024]
 
@@ -368859,9 +370041,9 @@
 
     // JS: C's Lib_Find over the tables of the static build: CS_GetLibrary and
     // the exports object of the module. build_ordinals_table and directpath have
-    // no meaning here. The factory is called on every load: a library loaded
-    // again (a new game, the menu after a restart) is a new instance, as a
-    // dlopen after a dlclose.
+    // no meaning here. The module is made at the first load; a library loaded
+    // again gives the same exports (CS_LibraryOnce), as Lib_Find gives the same
+    // table. The engine loads each library once.
     // eslint-disable-next-line no-unused-vars
     function COM_LoadLibrary(dllname, build_ordinals_table, directpath) {
       var factory
@@ -368881,7 +370063,7 @@
 
     function COM_FreeLibrary(hInstance) {
       // impossible
-      // JS: the garbage collector frees the module once nobody holds it
+      // JS: the module stays, as the library of the static build
     }
 
     // JS: the member of the exports object, or null.
@@ -371519,27 +372701,38 @@
     determine face contents by name
     ==================
     */
+    // JS: returns C's mvertex_t pointer as the offset of the vertex in
+    // mod.vertexes (see Mod_LoadVertexes); edge is the offset of the edge in
+    // mod.edges32 or mod.edges16 (see Mod_LoadEdges).
     function Mod_GetVertexByNumber(mod, surfedge, bmod) {
       var lindex = mod.surfedges[surfedge]
       var edge
 
       if (bmod.version === QBSP2_VERSION) {
         if (lindex > 0) {
-          edge = mod.edges32[lindex]
-          return mod.vertexes[edge.v[0]]
+          edge = lindex * 2
+          return mod.edges32[edge] * 3
         } else {
-          edge = mod.edges32[-lindex]
-          return mod.vertexes[edge.v[1]]
+          edge = -lindex * 2
+          return mod.edges32[edge + 1] * 3
         }
       } else {
         if (lindex > 0) {
-          edge = mod.edges16[lindex]
-          return mod.vertexes[edge.v[0]]
+          edge = lindex * 2
+          return mod.edges16[edge] * 3
         } else {
-          edge = mod.edges16[-lindex]
-          return mod.vertexes[edge.v[1]]
+          edge = -lindex * 2
+          return mod.edges16[edge + 1] * 3
         }
       }
+    }
+
+    // JS only: VectorCopy( v->position, out ) of the vertex at the offset v of
+    // mod.vertexes (see Mod_GetVertexByNumber)
+    function Mod_VertexPosition(mod, v, out) {
+      out[0] = mod.vertexes[v]
+      out[1] = mod.vertexes[v + 1]
+      out[2] = mod.vertexes[v + 2]
     }
 
     /*
@@ -371659,12 +372852,21 @@
       var bmaxs = [0, 0]
       var info = surf.info
       var v
+      var position = [0, 0, 0] // JS: v->position (see Mod_VertexPosition)
       var sample_size = Mod_SampleSizeForFace(surf)
       var tex = surf.texinfo
       var i
       var j
       var e
 
+      // JS: without TEX_WORLD_LUXELS the lightmap matrix is the texture matrix
+      // (Mod_LightMatrixFromTexMatrix copies it and returns), and nothing
+      // writes to either after the load: the surface uses the array of its
+      // texinfo instead of a copy of its own (C's float[2][4], 112 bytes of
+      // each surface here).
+      if (!FBitSet(tex.flags, TEX_WORLD_LUXELS)) {
+        info.lmvecs = tex.vecs
+      }
       Mod_LightMatrixFromTexMatrix(tex, info.lmvecs)
 
       mins[0] = lmmins[0] = mins[1] = lmmins[1] = 999999
@@ -371677,28 +372879,31 @@
           Host_Error("%s: bad edge\n", "Mod_CalcSurfaceExtents")
         }
 
+        // JS: v is the offset of the vertex in mod.vertexes, the edges are
+        // pairs in mod.edges32 or mod.edges16 (see Mod_LoadEdges)
         if (bmod.version === QBSP2_VERSION) {
           if (e >= 0) {
-            v = mod.vertexes[mod.edges32[e].v[0]]
+            v = mod.edges32[e * 2] * 3
           } else {
-            v = mod.vertexes[mod.edges32[-e].v[1]]
+            v = mod.edges32[-e * 2 + 1] * 3
           }
         } else {
           if (e >= 0) {
-            v = mod.vertexes[mod.edges16[e].v[0]]
+            v = mod.edges16[e * 2] * 3
           } else {
-            v = mod.vertexes[mod.edges16[-e].v[1]]
+            v = mod.edges16[-e * 2 + 1] * 3
           }
         }
+        Mod_VertexPosition(mod, v, position)
 
         for (j = 0; j < 2; j++) {
-          val = Mod_PointVecsProduct(v.position, surf.texinfo.vecs[j])
+          val = Mod_PointVecsProduct(position, surf.texinfo.vecs[j])
           mins[j] = Q_min(val, mins[j])
           maxs[j] = Q_max(val, maxs[j])
         }
 
         for (j = 0; j < 2; j++) {
-          val = Mod_PointVecsProduct(v.position, info.lmvecs[j])
+          val = Mod_PointVecsProduct(position, info.lmvecs[j])
           lmmins[j] = Q_min(val, lmmins[j])
           lmmaxs[j] = Q_max(val, lmmaxs[j])
         }
@@ -371719,8 +372924,10 @@
           info.lightextents[i] = int16(lmmaxs[i] - lmmins[i])
         } else {
           // just copy texturemins
-          info.lightmapmins[i] = surf.texturemins[i]
-          info.lightextents[i] = surf.extents[i]
+          // JS: the arrays themselves, as lmvecs above: nothing writes to them
+          // after the load (64 bytes less a surface)
+          info.lightmapmins = surf.texturemins
+          info.lightextents = surf.extents
         }
       }
     }
@@ -371734,6 +372941,7 @@
     */
     function Mod_CalcSurfaceBounds(mod, surf, bmod) {
       var v
+      var position = [0, 0, 0] // JS: v->position (see Mod_VertexPosition)
       var i
       var e
 
@@ -371746,20 +372954,23 @@
           Host_Error("%s: bad edge\n", "Mod_CalcSurfaceBounds")
         }
 
+        // JS: v is the offset of the vertex in mod.vertexes, the edges are
+        // pairs in mod.edges32 or mod.edges16 (see Mod_LoadEdges)
         if (bmod.version === QBSP2_VERSION) {
           if (e >= 0) {
-            v = mod.vertexes[mod.edges32[e].v[0]]
+            v = mod.edges32[e * 2] * 3
           } else {
-            v = mod.vertexes[mod.edges32[-e].v[1]]
+            v = mod.edges32[-e * 2 + 1] * 3
           }
         } else {
           if (e >= 0) {
-            v = mod.vertexes[mod.edges16[e].v[0]]
+            v = mod.edges16[e * 2] * 3
           } else {
-            v = mod.vertexes[mod.edges16[-e].v[1]]
+            v = mod.edges16[-e * 2 + 1] * 3
           }
         }
-        AddPointToBounds(v.position, surf.info.mins, surf.info.maxs)
+        Mod_VertexPosition(mod, v, position)
+        AddPointToBounds(position, surf.info.mins, surf.info.maxs)
       }
 
       VectorAverage(surf.info.mins, surf.info.maxs, surf.info.origin)
@@ -371799,6 +373010,8 @@
       var faceNormal = [0, 0, 0]
       var v0
       var v1
+      var position0 = [0, 0, 0] // JS: v0->position (see Mod_VertexPosition)
+      var position1 = [0, 0, 0] // JS: v1->position
       var contents
       var fb
       var i
@@ -371854,15 +373067,17 @@
           surf.firstedge + ((i + 1) % surf.numedges),
           bmod
         )
-        VectorSubtract(v1.position, v0.position, edgevec)
+        Mod_VertexPosition(mod, v0, position0)
+        Mod_VertexPosition(mod, v1, position1)
+        VectorSubtract(position1, position0, edgevec)
         CrossProduct(faceNormal, edgevec, dest)
         VectorNormalize(dest)
         fb.edges[k] = dest[0]
         fb.edges[k + 1] = dest[1]
         fb.edges[k + 2] = dest[2]
-        fb.edges[k + 3] = DotProduct(dest, v0.position)
+        fb.edges[k + 3] = DotProduct(dest, position0)
         fb.edges[k + 4] = PlaneTypeForNormal(dest)
-        VectorAdd(fb.origin, v0.position, fb.origin)
+        VectorAdd(fb.origin, position0, fb.origin)
       }
 
       VectorScale(fb.origin, 1.0 / surf.numedges, fb.origin)
@@ -371870,7 +373085,8 @@
       // compute face radius
       for (i = 0; i < surf.numedges; i++) {
         v0 = Mod_GetVertexByNumber(mod, surf.firstedge + i, bmod)
-        VectorSubtract(v0.position, fb.origin, delta)
+        Mod_VertexPosition(mod, v0, position0)
+        VectorSubtract(position0, fb.origin, delta)
         radius = DotProduct(delta, delta)
         fb.radius = Q_max(radius, fb.radius)
       }
@@ -372695,9 +373911,12 @@
       var inn = new dvertex_t()
       var i
 
-      out = mod.vertexes = Q_array(bmod.numvertexes, function () {
-        return new mvertex_t()
-      })
+      // JS: the mvertex_t array is one Float32Array, 3 floats a vertex: the
+      // position of vertex i is out[i * 3 + k]. The floats of the file are kept
+      // as they are. An mvertex_t object with its array took 53 bytes of a
+      // vertex (6555 on de_dust2); only the loader and R_GetEdgePosition read
+      // them.
+      out = mod.vertexes = new Float32Array(bmod.numvertexes * 3)
       mod.numvertexes = bmod.numvertexes
 
       if (bmod.isworld) {
@@ -372710,7 +373929,10 @@
         if (bmod.isworld) {
           AddPointToBounds(inn.point, world.mins, world.maxs)
         }
-        VectorCopy(inn.point, out[i].position)
+        // JS: VectorCopy( in->point, out->position )
+        out[i * 3] = inn.point[0]
+        out[i * 3 + 1] = inn.point[1]
+        out[i * 3 + 2] = inn.point[2]
       }
 
       if (!bmod.isworld) {
@@ -372739,27 +373961,28 @@
 
       mod.numedges = bmod.numedges
 
+      // JS: the medge32_t and medge16_t arrays are one Uint32Array or Uint16Array,
+      // 2 numbers an edge: v[k] of edge i is out[i * 2 + k]. cachededgeoffset
+      // (for the software renderer) is not kept. An medge16_t object with its
+      // array took 52 bytes of an edge (12837 on de_dust2); only the loader and
+      // R_GetEdgePosition read them.
       if (bmod.version === QBSP2_VERSION) {
         inn = new dedge32_t()
-        mod.edges32 = out = Q_array(bmod.numedges, function () {
-          return new medge32_t()
-        })
+        mod.edges32 = out = new Uint32Array(bmod.numedges * 2)
 
         for (i = 0; i < bmod.numedges; i++) {
           Mod_ReadDEdge32(bmod.view, bmod.edges + i * SIZEOF_DEDGE32_T, inn)
-          out[i].v[0] = inn.v[0] >>> 0 // JS: unsigned int
-          out[i].v[1] = inn.v[1] >>> 0
+          out[i * 2] = inn.v[0] >>> 0 // JS: unsigned int
+          out[i * 2 + 1] = inn.v[1] >>> 0
         }
       } else {
         inn = new dedge_t()
-        mod.edges16 = out = Q_array(bmod.numedges, function () {
-          return new medge16_t()
-        })
+        mod.edges16 = out = new Uint16Array(bmod.numedges * 2)
 
         for (i = 0; i < bmod.numedges; i++) {
           Mod_ReadDEdge(bmod.view, bmod.edges + i * SIZEOF_DEDGE_T, inn)
-          out[i].v[0] = inn.v[0] // (word)
-          out[i].v[1] = inn.v[1]
+          out[i * 2] = inn.v[0] // (word)
+          out[i * 2 + 1] = inn.v[1]
         }
       }
     }
@@ -376074,6 +377297,7 @@
       phdr.buffer = buf
       phdr.view = view
       phdr.ofs = 0
+      phdr.animend = -2 // JS only: not found yet (see Mod_StudioAnimDataEnd)
 
       phdr.ident = view.getInt32(0, true)
       phdr.version = view.getInt32(4, true)
@@ -376469,22 +377693,56 @@
       return true
     }
 
+    // JS only: count floats of the data of the header from the byte offset ofs,
+    // as C reads them through a float pointer into the file: a view on the same
+    // bytes when their address suits a Float32Array and the host is little
+    // endian, as the file (no copy: nothing writes into them), else a copy
+    function Mod_StudioFloats(phdr, ofs, count) {
+      var buf = phdr.buffer
+      var view = phdr.view
+      var out
+      var i
+
+      if (!q_bigendian && ((buf.byteOffset + ofs) & 3) === 0) {
+        return new Float32Array(buf.buffer, buf.byteOffset + ofs, count)
+      }
+
+      out = new Float32Array(count)
+      for (i = 0; i < count; i++) {
+        out[i] = view.getFloat32(ofs + 4 * i, true)
+      }
+      return out
+    }
+
+    // JS only: Mod_StudioFloats for count shorts
+    function Mod_StudioShorts(phdr, ofs, count) {
+      var buf = phdr.buffer
+      var view = phdr.view
+      var out
+      var i
+
+      if (!q_bigendian && ((buf.byteOffset + ofs) & 1) === 0) {
+        return new Int16Array(buf.buffer, buf.byteOffset + ofs, count)
+      }
+
+      out = new Int16Array(count)
+      for (i = 0; i < count; i++) {
+        out[i] = view.getInt16(ofs + 2 * i, true)
+      }
+      return out
+    }
+
     // JS: the triangle commands of a mesh (pmesh.tricmds, an Int16Array) from its
     // triindex
     function Mod_StudioReadMesh(phdr, pmesh) {
-      var view = phdr.view
       var count = Mod_StudioCountTriCmds(phdr, pmesh.triindex)
-      var i
 
       if (count < 0) {
         pmesh.tricmds = new Int16Array(0)
         return false
       }
 
-      pmesh.tricmds = new Int16Array(count)
-      for (i = 0; i < count; i++) {
-        pmesh.tricmds[i] = view.getInt16(pmesh.triindex + 2 * i, true)
-      }
+      pmesh.tricmds = Mod_StudioShorts(phdr, pmesh.triindex, count)
 
       return true
     }
@@ -376519,10 +377777,7 @@
       }
 
       if (pmodel.numverts > 0) {
-        pmodel.verts = new Float32Array(3 * pmodel.numverts)
-        for (i = 0; i < 3 * pmodel.numverts; i++) {
-          pmodel.verts[i] = view.getFloat32(pmodel.vertindex + 4 * i, true)
-        }
+        pmodel.verts = Mod_StudioFloats(phdr, pmodel.vertindex, 3 * pmodel.numverts)
         pmodel.vertinfo = buf.subarray(
           pmodel.vertinfoindex,
           pmodel.vertinfoindex + pmodel.numverts
@@ -376530,10 +377785,7 @@
       }
 
       if (pmodel.numnorms > 0) {
-        pmodel.norms = new Float32Array(3 * pmodel.numnorms)
-        for (i = 0; i < 3 * pmodel.numnorms; i++) {
-          pmodel.norms[i] = view.getFloat32(pmodel.normindex + 4 * i, true)
-        }
+        pmodel.norms = Mod_StudioFloats(phdr, pmodel.normindex, 3 * pmodel.numnorms)
         pmodel.norminfo = buf.subarray(
           pmodel.norminfoindex,
           pmodel.norminfoindex + pmodel.numnorms
@@ -378440,34 +379692,64 @@
       return end <= tdi
     }
 
-    // JS only: makes buf (a Uint8Array whose byteOffset is 0) the data of the
-    // header object: its view, and the views of the vertex and normal bones of
-    // its models (the other chunks were read into objects)
-    function Mod_StudioSetBuffer(phdr, buf) {
+    // JS only: arr (a typed array of the models of a header) for the data buf
+    // in place of old, the data of the header: a view at the same place of
+    // buf when arr is a view of old (buf has the same bytes there), or a copy
+    // of its own when buf is null; an array of its own stays
+    function Mod_StudioMoveArray(arr, old, buf) {
+      var copy
+
+      if (arr.buffer !== old.buffer || arr.length === 0) {
+        return arr
+      }
+
+      if (buf === null) {
+        copy = new arr.constructor(arr.length)
+        copy.set(arr)
+        return copy
+      }
+
+      return new arr.constructor(
+        buf.buffer,
+        buf.byteOffset + arr.byteOffset - old.byteOffset,
+        arr.length
+      )
+    }
+
+    // JS only: Mod_StudioMoveArray for the arrays of every model of the header
+    // (vertices, normals, their bones, triangle commands: the other chunks were
+    // read into objects), from phdr.buffer to buf
+    function Mod_StudioMoveArrays(phdr, buf) {
+      var old = phdr.buffer
       var pmodel
+      var pmesh
       var i
       var j
-
-      phdr.buffer = buf
-      phdr.view = new DataView(buf.buffer, buf.byteOffset, buf.length)
+      var k
 
       for (i = 0; i < phdr.bodyparts.length; i++) {
         for (j = 0; j < phdr.bodyparts[i].models.length; j++) {
           pmodel = phdr.bodyparts[i].models[j]
-          if (pmodel.numverts > 0) {
-            pmodel.vertinfo = buf.subarray(
-              pmodel.vertinfoindex,
-              pmodel.vertinfoindex + pmodel.numverts
-            )
-          }
-          if (pmodel.numnorms > 0) {
-            pmodel.norminfo = buf.subarray(
-              pmodel.norminfoindex,
-              pmodel.norminfoindex + pmodel.numnorms
-            )
+          pmodel.verts = Mod_StudioMoveArray(pmodel.verts, old, buf)
+          pmodel.norms = Mod_StudioMoveArray(pmodel.norms, old, buf)
+          pmodel.vertinfo = Mod_StudioMoveArray(pmodel.vertinfo, old, buf)
+          pmodel.norminfo = Mod_StudioMoveArray(pmodel.norminfo, old, buf)
+          for (k = 0; k < pmodel.meshes.length; k++) {
+            pmesh = pmodel.meshes[k]
+            pmesh.tricmds = Mod_StudioMoveArray(pmesh.tricmds, old, buf)
           }
         }
       }
+    }
+
+    // JS only: makes buf (a Uint8Array whose byteOffset is 0, with the bytes of
+    // the data of the header up to its length) the data of the header object:
+    // its view, and the views of its models (Mod_StudioMoveArrays)
+    function Mod_StudioSetBuffer(phdr, buf) {
+      Mod_StudioMoveArrays(phdr, buf)
+
+      phdr.buffer = buf
+      phdr.view = new DataView(buf.buffer, buf.byteOffset, buf.length)
     }
 
     // JS only: the channels of animation of sequence group 0 (6 for each bone
@@ -378515,6 +379797,191 @@
       phdr.view.setInt32(72, phdr.length, true) // JS: phdr->length in the data
 
       return phdr
+    }
+
+    // JS only: the data of the model for Mod_LoadStudioModel, length bytes. C
+    // copies the file there, as its renderer changes the copy (the textures),
+    // and the file is used for the CRC. The port never writes into the bytes
+    // of a model: the renderer changes the texture objects, and
+    // Mod_MaybeTruncateStudioTextureData writes into a new array. So when the
+    // array of the file holds the model alone (byteOffset 0, length bytes), it
+    // is the data, without a copy: only its size is counted in the pool, as
+    // the copy would be (for memlist).
+    function Mod_StudioModelData(mod, buffer, length) {
+      var data
+      var pool
+
+      if (
+        buffer.byteOffset === 0 &&
+        buffer.length === length &&
+        buffer.buffer.byteLength === length
+      ) {
+        pool = Mem_FindPool(mod.mempool)
+        pool.totalsize = pool.totalsize + length
+        pool.realsize = pool.realsize + length
+        return buffer
+      }
+
+      data = Mem_Calloc(mod.mempool, length)
+      data.set(buffer.subarray(0, length))
+      return data
+    }
+
+    // JS only: the end of the animations of sequence group 0 in the data of the
+    // header (the greatest Mod_StudioAnimEnd of its sequences), or -1 when they
+    // cannot be followed. Found once, and kept in phdr.animend.
+    function Mod_StudioAnimDataEnd(phdr) {
+      var end = 0
+      var e
+      var i
+
+      if (phdr.animend === -2) {
+        for (i = 0; i < phdr.seqdescs.length && end >= 0; i++) {
+          if (phdr.seqdescs[i].seqgroup === 0) {
+            e = Mod_StudioAnimEnd(phdr, phdr.seqdescs[i])
+            end = e < 0 ? -1 : Q_max(end, e)
+          }
+        }
+        phdr.animend = end
+      }
+
+      return phdr.animend
+    }
+
+    // JS only: true when the bone setup reads the animations of sequence group
+    // 0 of the headers a and b in the same way: the same number of bones, and
+    // sequences with the same groups, offsets, blends and frames
+    function Mod_StudioSameAnimLayout(a, b) {
+      var sa
+      var sb
+      var i
+
+      if (
+        a.numbones !== b.numbones ||
+        a.seqdescs.length !== b.seqdescs.length ||
+        FBitSet(b.flags, STUDIO_HAS_BONEINFO | STUDIO_HAS_BONEWEIGHTS)
+      ) {
+        return false
+      }
+
+      for (i = 0; i < a.seqdescs.length; i++) {
+        sa = a.seqdescs[i]
+        sb = b.seqdescs[i]
+        if (
+          sa.seqgroup !== sb.seqgroup ||
+          sa.animindex !== sb.animindex ||
+          sa.numblends !== sb.numblends ||
+          sa.numframes !== sb.numframes
+        ) {
+          return false
+        }
+      }
+
+      return true
+    }
+
+    // JS only: true when the Uint8Arrays a and b have the same bytes from start
+    // to end (compared 4 at a time where both are aligned)
+    function Mod_StudioSameBytes(a, b, start, end) {
+      var i = start
+      var wa
+      var wb
+      var n
+      var w
+
+      if (start < 0 || end > a.length || end > b.length) {
+        return false
+      }
+
+      if (((a.byteOffset + i) & 3) === ((b.byteOffset + i) & 3)) {
+        for (; i < end && ((a.byteOffset + i) & 3) !== 0; i++) {
+          if (a[i] !== b[i]) {
+            return false
+          }
+        }
+        n = (end - i) >> 2
+        wa = new Int32Array(a.buffer, a.byteOffset + i, n)
+        wb = new Int32Array(b.buffer, b.byteOffset + i, n)
+        for (w = 0; w < n; w++) {
+          if (wa[w] !== wb[w]) {
+            return false
+          }
+        }
+        i = i + 4 * n
+      }
+
+      for (; i < end; i++) {
+        if (a[i] !== b[i]) {
+          return false
+        }
+      }
+
+      return true
+    }
+
+    // JS only: once a model is loaded, its data is only read for the
+    // animations of sequence group 0 (R_StudioGetAnim, the client's and the
+    // server's StudioGetAnim; the rest is read at the load, see
+    // Mod_StudioTextureDataIsLast), up to Mod_StudioAnimDataEnd. The player
+    // models with the same skeleton and sequences have the same animations
+    // (2 MB each): when those bytes of a model are the same as those of a
+    // model loaded before, at the same offsets, the model reads them from the
+    // data of that model, and lets its own data go (its vertices, normals and
+    // triangle commands get arrays of their own). The bone setup of each model
+    // reads the same numbers as from its own data. Not for the models whose
+    // data is read at draw time (the bone extensions of xash).
+    function Mod_StudioShareAnimations(mod) {
+      var phdr = mod.cache.data
+      var start = -1
+      var end
+      var other
+      var ohdr
+      var i
+
+      if (FBitSet(phdr.flags, STUDIO_HAS_BONEINFO | STUDIO_HAS_BONEWEIGHTS)) {
+        return
+      }
+
+      // the first byte of the animations of sequence group 0
+      for (i = 0; i < phdr.seqdescs.length; i++) {
+        if (
+          phdr.seqdescs[i].seqgroup === 0 &&
+          (start < 0 || phdr.seqdescs[i].animindex < start)
+        ) {
+          start = phdr.seqdescs[i].animindex
+        }
+      }
+      if (start < 0) {
+        return
+      }
+
+      for (i = 0; i < mod_numknown; i++) {
+        other = mod_known[i]
+        if (other === mod || other.type !== mod_studio) {
+          continue
+        }
+
+        ohdr = Mod_StudioExtradata(other)
+        if (
+          !ohdr ||
+          ohdr.buffer === phdr.buffer ||
+          !Mod_StudioSameAnimLayout(phdr, ohdr)
+        ) {
+          continue
+        }
+
+        end = Mod_StudioAnimDataEnd(ohdr)
+        if (
+          end > start &&
+          Mod_StudioSameBytes(phdr.buffer, ohdr.buffer, start, end)
+        ) {
+          Mod_StudioMoveArrays(phdr, null)
+          phdr.buffer = ohdr.buffer
+          phdr.view = ohdr.view
+          phdr.animend = end
+          return
+        }
+      }
     }
 
     /*
@@ -378730,8 +380197,8 @@
         }
 
         // NOTE: don't modify source buffer because it's used for CRC computing
-        data = Mem_Calloc(mod.mempool, phdr.length)
-        data.set(buffer.subarray(0, phdr.length))
+        // JS: the port does not modify it: see Mod_StudioModelData
+        data = Mod_StudioModelData(mod, buffer, phdr.length)
         phdr = Mod_StudioReadHeader(data)
         mod.cache.data = phdr
 
@@ -378772,6 +380239,8 @@
       mod.numframes = Mod_StudioBodyVariations(mod)
       mod.radius = RadiusFromBounds(mod.mins, mod.maxs)
       mod.flags = phdr.flags // copy header flags
+
+      Mod_StudioShareAnimations(mod) // JS only
 
       if (loaded) {
         loaded[0] = true
@@ -381350,7 +382819,8 @@
       VectorCopy(pmove.velocity, tr.deltavelocity)
       tr.ent = hitent
 
-      pmove.touchindex[pmove.numtouch].copyFrom(tr)
+      // JS: made at its first use (Q_lazyat, see playermove_t)
+      Q_lazyat(pmove.touchindex, pmove.numtouch, pmtrace_t).copyFrom(tr)
       pmove.numtouch = pmove.numtouch + 1
     }
 
@@ -385784,6 +387254,10 @@
     // plays silence would, and starts again a little after now. The first block
     // after such a gap fades in, and (with exact times) the last one before it
     // fades out, so the gap does not click.
+    //
+    // The AudioBuffer of a block is used again for a later block of the same
+    // length once it is over (SNDDMA_GetBlock): a new one for each block (one a
+    // frame) left its memory to the next full garbage collection.
 
     // the smallest block worth a node, in frames (the engine mixes one block per
     // frame, about 735 frames at 60 frames per second)
@@ -385806,6 +387280,16 @@
     var SNDDMA_LEAD_MARGIN = 0.025
     var SNDDMA_LEAD_MAX = 0.25
 
+    // the pool of AudioBuffers (SNDDMA_GetBlock): at most SNDDMA_POOL_MAX of
+    // them, of SNDDMA_POOL_LENGTH frames at most; one is used again
+    // SNDDMA_POOL_DELAY seconds of the audio clock after the end of its block,
+    // when its node no longer plays. A new AudioBuffer for each block (about 7
+    // KB of samples, and the objects of the browser around them) stayed in
+    // memory until the next full garbage collection: 0.4 MB a second.
+    var SNDDMA_POOL_MAX = 64
+    var SNDDMA_POOL_LENGTH = 4096
+    var SNDDMA_POOL_DELAY = 0.25
+
     var snddma_ctx = null // the AudioContext, made at the first click or key press
     var snddma_gain = null // GainNode the blocks play through
     var snddma_muted = false // all the sound off (SNDDMA_WebToggleSound)
@@ -385824,6 +387308,8 @@
     var snddma_slot_time = 0.0 // Platform_DoubleTime when the slot began
     var snddma_slot = 0 // the slot of this second
     var snddma_slots = [] // the longest time between two updates in each slot
+    var snddma_pool = [] // the AudioBuffers of the last blocks, oldest first
+    var snddma_pool_end = [] // the time of the audio clock when each block ends
 
     // JS only: makes the audio context. Browsers let a page start audio only
     // after the user clicked or pressed a key in it: the page calls this from
@@ -386090,6 +387576,55 @@
       }
     }
 
+    // JS only: an AudioBuffer of length frames for a block (see SNDDMA_POOL_MAX):
+    // the oldest one of the pool with that length whose block is over, else a
+    // new one. Every frame of it is written again (SNDDMA_Submit), and its
+    // channel data is asked for again, as a browser may give new arrays once a
+    // node played it.
+    function SNDDMA_GetBlock(length) {
+      var count = snddma_pool.length
+      var now = snddma_ctx.currentTime
+      var block
+      var i
+      var k
+
+      for (i = 0; i < count; i++) {
+        block = snddma_pool[i]
+
+        if (
+          block.length === length &&
+          block.sampleRate === snd.format.speed &&
+          snddma_pool_end[i] + SNDDMA_POOL_DELAY < now
+        ) {
+          for (k = i; k < count - 1; k++) {
+            snddma_pool[k] = snddma_pool[k + 1]
+            snddma_pool_end[k] = snddma_pool_end[k + 1]
+          }
+          snddma_pool.length = count - 1
+          snddma_pool_end.length = count - 1
+          return block
+        }
+      }
+
+      return snddma_ctx.createBuffer(2, length, snd.format.speed)
+    }
+
+    // JS only: the AudioBuffer of a block just started goes to the pool; the
+    // block ends at the time end of the audio clock
+    function SNDDMA_KeepBlock(block, end) {
+      if (block.length > SNDDMA_POOL_LENGTH) {
+        return
+      }
+
+      if (snddma_pool.length >= SNDDMA_POOL_MAX) {
+        snddma_pool.shift()
+        snddma_pool_end.shift()
+      }
+
+      snddma_pool.push(block)
+      snddma_pool_end.push(end)
+    }
+
     /*
     ==================
     SNDDMA_Init
@@ -386240,7 +387775,7 @@
       }
 
       try {
-        block = snddma_ctx.createBuffer(2, count + tail, snd.format.speed)
+        block = SNDDMA_GetBlock(count + tail)
         left = block.getChannelData(0)
         right = block.getChannelData(1)
 
@@ -386284,6 +387819,8 @@
         } else {
           source.noteOn(when)
         }
+
+        SNDDMA_KeepBlock(block, when + (count + tail) / snd.format.speed)
 
         snddma_source = null
         if (tail) {
@@ -386335,6 +387872,8 @@
       }
 
       snddma_source = null
+      snddma_pool = []
+      snddma_pool_end = []
       snd.initialized = false
       snd.buffer = null
     }
@@ -388006,6 +389545,10 @@
       if (FBitSet(newcl.extensions, NET_EXT_NETCHAN_COOKIE)) {
         Netchan_SetCookie(newcl.netchan, netchan_cookie)
       }
+      // JS: the buffer is made here, zeroed (see sv_client_t)
+      if (newcl.datagram_buf === null) {
+        newcl.datagram_buf = new Uint8Array(MAX_DATAGRAM)
+      }
       MSG_Init(
         newcl.datagram,
         "Datagram",
@@ -388505,13 +390048,10 @@
     var SV_CheckRateLimit_CACHE_SIZE = 8192
     // a table per kind, so flooding with one kind of request can't deplete the others
     // JS: C's static struct { uint32_t last; float tokens; }
-    // cache[SV_RATELIMIT_COUNT][CACHE_SIZE] as two typed arrays per kind
-    var SV_CheckRateLimit_cache_last = Q_array(SV_RATELIMIT_COUNT, function () {
-      return new Uint32Array(SV_CheckRateLimit_CACHE_SIZE)
-    })
-    var SV_CheckRateLimit_cache_tokens = Q_array(SV_RATELIMIT_COUNT, function () {
-      return new Float32Array(SV_CheckRateLimit_CACHE_SIZE)
-    })
+    // cache[SV_RATELIMIT_COUNT][CACHE_SIZE] as two typed arrays per kind, made
+    // zeroed at their first use (256 KB): the loopback client never reaches it
+    var SV_CheckRateLimit_cache_last = null
+    var SV_CheckRateLimit_cache_tokens = null
 
     function SV_CheckRateLimit(from, kind, take) {
       var CACHE_SIZE = SV_CheckRateLimit_CACHE_SIZE
@@ -388544,6 +390084,16 @@
         default:
           // JS: the loopback client always ends here
           return false
+      }
+
+      // JS: the tables of the cache, at their first use (see above)
+      if (!SV_CheckRateLimit_cache_last) {
+        SV_CheckRateLimit_cache_last = Q_array(SV_RATELIMIT_COUNT, function () {
+          return new Uint32Array(CACHE_SIZE)
+        })
+        SV_CheckRateLimit_cache_tokens = Q_array(SV_RATELIMIT_COUNT, function () {
+          return new Float32Array(CACHE_SIZE)
+        })
       }
 
       // mix the secret salt with the address so collisions cannot be computed
@@ -388998,13 +390548,19 @@
     a deathmatch.
     ============
     */
-    var SV_PutClientInServer_msg_buf = new Uint8Array(MAX_INIT_MSG + 0x200) // MAX_INIT_MSG + some space
+    // JS: C's static buffer, made zeroed at the first call (197 KB that the
+    // menu does not need)
+    var SV_PutClientInServer_msg_buf = null // MAX_INIT_MSG + some space
 
     function SV_PutClientInServer(cl) {
-      var msg_buf = SV_PutClientInServer_msg_buf
+      var msg_buf
       var ent = cl.edict
       var msg = new sizebuf_t()
 
+      if (!SV_PutClientInServer_msg_buf) {
+        SV_PutClientInServer_msg_buf = new Uint8Array(MAX_INIT_MSG + 0x200)
+      }
+      msg_buf = SV_PutClientInServer_msg_buf
       MSG_Init(msg, "Spawn", msg_buf, msg_buf.length)
 
       if (sv.loadgame) {
@@ -391222,9 +392778,7 @@
       var nullcmd = new usercmd_t()
       var from = nullcmd // first cmd are starting from null-compressed usercmd_t
       var frame = cl.frames[cl.netchan.incoming_acknowledged & SV_UPDATE_MASK()]
-      var cmds = Q_array(CMD_BACKUP, function () {
-        return new usercmd_t()
-      })
+      var cmds
       var to
       var player = cl.edict
       var model
@@ -391249,6 +392803,14 @@
         SV_DropClient(cl, false)
         return
       }
+
+      // JS: C's usercmd_t cmds[CMD_BACKUP] on the stack. Only the cmds of the
+      // packet are read (totalcmds; and cmds[0] when there is none), so only
+      // they are made: the 64 of C were most of the garbage of the server's
+      // frames (640 KB a second).
+      cmds = Q_array(Math.max(totalcmds, 1), function () {
+        return new usercmd_t()
+      })
 
       for (i = totalcmds - 1; i >= 0; i--) {
         to = cmds[i]
@@ -394394,7 +395956,7 @@
       var i
       var j
 
-      es = cl.events
+      es = SV_WebClientEvents(cl) // JS: made at its first use
 
       // count events
       for (var ev = 0; ev < MAX_EVENT_QUEUE; ev++) {
@@ -394614,6 +396176,15 @@
           }
           to_wd = frame.weapondata[i]
 
+          // JS: a slot past the structs made is a zero struct, as nullwd (see
+          // LOCAL_WEAPONS_MADE); MSG_WriteWeaponData only reads them
+          if (from_wd === undefined) {
+            from_wd = nullwd
+          }
+          if (to_wd === undefined) {
+            to_wd = nullwd
+          }
+
           MSG_WriteWeaponData(msg, from_wd, to_wd, sv.time, i)
         }
       }
@@ -394631,55 +396202,194 @@
     var SV_WriteEntitiesToClient_frame_ents = new sv_ents_t()
 
     // JS only: svs.packet_entities has the size and the indexes of
-    // SV_SetupClients, but its slots share sv_packet_states objects: slot i holds the object of
-    // slot i % sv_packet_states (both sizes are powers of two). The buffer
-    // keeps the entities of SV_UPDATE_BACKUP frames of up to
-    // NUM_PACKET_ENTITIES each (16384 states, 13 MB of objects), but the frames
-    // of the clients hold about a thousand on de_dust2. Before a write would
-    // take the object of an entity that a frame of a client holds (from
-    // sv_packet_oldest on), SV_WriteEntitiesToClient makes the objects more, up
-    // to the full size. So every state that the C code reads is the one that C
-    // reads.
+    // SV_SetupClients, but its slots share the objects of sv_packet_states.
+    // The buffer keeps the entities of SV_UPDATE_BACKUP frames of up to
+    // NUM_PACKET_ENTITIES each (16384 states, 13 MB of objects), but the
+    // frames of a client hold about 1,500 states on de_dust2 and 7,000 on
+    // de_aztec, and 9 of 10 are the state that the entity had in the frame
+    // before. Nothing writes a state of the buffer once
+    // SV_WriteEntitiesToClient has copied it, and every reader reads it
+    // through its own slot. So before C writes the slot of a new entity,
+    // SV_WriteEntitiesToClient gives it:
+    // - the object of the entity in the frame before of the client, when it
+    //   holds the same state, bit for bit (then the copy is not made again);
+    // - or else an object that no slot from sv_packet_oldest on holds (the
+    //   first from sv_packet_next on), or a new one.
+    // So every state that the C code reads is the one that C reads, and
+    // there are as many objects as the frames need.
     var SV_PACKET_STATES = 256 // the objects of a new buffer
-    var sv_packet_states = 0
+    var sv_packet_states = [] // the objects
+    var sv_packet_last = [] // the last entity whose slot holds each object
+    var sv_packet_slots = null // the object of each slot (an Int32Array)
+    var sv_packet_next = 0 // where the search for an object starts
+    var sv_packet_taken = -1 // the last entity whose slot was given its object
     var sv_packet_oldest = 0 // the first entity of the oldest frame of a client
+    var sv_packet_prev = null // the frame before newframe, of the same client
+    var sv_packet_prevpos = 0 // its entities with a lower number than the next
 
-    // JS only: gives svs.packet_entities size objects (see sv_packet_states).
-    // The entities of the last sv_packet_states slots keep their states.
-    function SV_SetPacketStates(size) {
-      var states = Q_array(size, null)
+    // JS only: the objects of a new svs.packet_entities (see
+    // sv_packet_states): slot i holds the object i % SV_PACKET_STATES.
+    function SV_SetPacketStates() {
       var i
 
-      i = Q_max(0, svs.next_client_entities - sv_packet_states)
-      for (; i < svs.next_client_entities; i++) {
-        states[i % size] = svs.packet_entities[i % svs.num_client_entities]
-      }
-      for (i = 0; i < size; i++) {
-        if (states[i] === null) {
-          states[i] = new entity_state_t()
-        }
-      }
+      sv_packet_states = Q_array(SV_PACKET_STATES, function () {
+        return new entity_state_t()
+      })
+      sv_packet_last = Q_array(SV_PACKET_STATES, -1)
+      sv_packet_slots = new Int32Array(svs.num_client_entities)
       for (i = 0; i < svs.num_client_entities; i++) {
-        svs.packet_entities[i] = states[i % size]
+        sv_packet_slots[i] = i % SV_PACKET_STATES
+        svs.packet_entities[i] = sv_packet_states[i % SV_PACKET_STATES]
       }
-      sv_packet_states = size
+      sv_packet_next = 0
+      sv_packet_taken = -1
+      sv_packet_prev = null
     }
 
-    // JS only: makes the objects of svs.packet_entities twice as many, up to
-    // the full size, until the entity of svs.next_client_entities can be
-    // written without taking the object of an entity of a frame of a client.
-    function SV_ReservePacketStates() {
-      var size = sv_packet_states
+    // JS only: a and b are the same number, +0 and -0 apart (and NaN apart
+    // from itself), or the same value of another type.
+    function SV_SameValue(a, b) {
+      return a === b && (a !== 0 || 1 / a === 1 / b)
+    }
 
-      while (
-        size < svs.num_client_entities &&
-        svs.next_client_entities - sv_packet_oldest >= size
-      ) {
-        size = size * 2
+    function SV_SameValues(a, b) {
+      for (var i = 0; i < a.length; i++) {
+        if (!SV_SameValue(a[i], b[i])) {
+          return false
+        }
       }
-      if (size !== sv_packet_states) {
-        SV_SetPacketStates(size)
+      return true
+    }
+
+    // JS only: the entity_state_t a and b hold the same state: every field
+    // of the struct (shared/sdk/common_entity_state.js), bit for bit.
+    function SV_SameEntityState(a, b) {
+      return (
+        SV_SameValue(a.entityType, b.entityType) &&
+        SV_SameValue(a.number, b.number) &&
+        SV_SameValue(a.msg_time, b.msg_time) &&
+        SV_SameValue(a.messagenum, b.messagenum) &&
+        SV_SameValues(a.origin, b.origin) &&
+        SV_SameValues(a.angles, b.angles) &&
+        SV_SameValue(a.modelindex, b.modelindex) &&
+        SV_SameValue(a.sequence, b.sequence) &&
+        SV_SameValue(a.frame, b.frame) &&
+        SV_SameValue(a.colormap, b.colormap) &&
+        SV_SameValue(a.skin, b.skin) &&
+        SV_SameValue(a.solid, b.solid) &&
+        SV_SameValue(a.effects, b.effects) &&
+        SV_SameValue(a.scale, b.scale) &&
+        SV_SameValue(a.eflags, b.eflags) &&
+        SV_SameValue(a.rendermode, b.rendermode) &&
+        SV_SameValue(a.renderamt, b.renderamt) &&
+        SV_SameValue(a.rendercolor.r, b.rendercolor.r) &&
+        SV_SameValue(a.rendercolor.g, b.rendercolor.g) &&
+        SV_SameValue(a.rendercolor.b, b.rendercolor.b) &&
+        SV_SameValue(a.renderfx, b.renderfx) &&
+        SV_SameValue(a.movetype, b.movetype) &&
+        SV_SameValue(a.animtime, b.animtime) &&
+        SV_SameValue(a.framerate, b.framerate) &&
+        SV_SameValue(a.body, b.body) &&
+        SV_SameValues(a.controller, b.controller) &&
+        SV_SameValues(a.blending, b.blending) &&
+        SV_SameValues(a.velocity, b.velocity) &&
+        SV_SameValues(a.mins, b.mins) &&
+        SV_SameValues(a.maxs, b.maxs) &&
+        SV_SameValue(a.aiment, b.aiment) &&
+        SV_SameValue(a.owner, b.owner) &&
+        SV_SameValue(a.friction, b.friction) &&
+        SV_SameValue(a.gravity, b.gravity) &&
+        SV_SameValue(a.team, b.team) &&
+        SV_SameValue(a.playerclass, b.playerclass) &&
+        SV_SameValue(a.health, b.health) &&
+        SV_SameValue(a.spectator, b.spectator) &&
+        SV_SameValue(a.weaponmodel, b.weaponmodel) &&
+        SV_SameValue(a.gaitsequence, b.gaitsequence) &&
+        SV_SameValues(a.basevelocity, b.basevelocity) &&
+        SV_SameValue(a.usehull, b.usehull) &&
+        SV_SameValue(a.oldbuttons, b.oldbuttons) &&
+        SV_SameValue(a.onground, b.onground) &&
+        SV_SameValue(a.iStepLeft, b.iStepLeft) &&
+        SV_SameValue(a.flFallVelocity, b.flFallVelocity) &&
+        SV_SameValue(a.fov, b.fov) &&
+        SV_SameValue(a.weaponanim, b.weaponanim) &&
+        SV_SameValues(a.startpos, b.startpos) &&
+        SV_SameValues(a.endpos, b.endpos) &&
+        SV_SameValue(a.impacttime, b.impacttime) &&
+        SV_SameValue(a.starttime, b.starttime) &&
+        SV_SameValue(a.iuser1, b.iuser1) &&
+        SV_SameValue(a.iuser2, b.iuser2) &&
+        SV_SameValue(a.iuser3, b.iuser3) &&
+        SV_SameValue(a.iuser4, b.iuser4) &&
+        SV_SameValue(a.fuser1, b.fuser1) &&
+        SV_SameValue(a.fuser2, b.fuser2) &&
+        SV_SameValue(a.fuser3, b.fuser3) &&
+        SV_SameValue(a.fuser4, b.fuser4) &&
+        SV_SameValues(a.vuser1, b.vuser1) &&
+        SV_SameValues(a.vuser2, b.vuser2) &&
+        SV_SameValues(a.vuser3, b.vuser3) &&
+        SV_SameValues(a.vuser4, b.vuser4)
+      )
+    }
+
+    // JS only: gives the slot of the entity svs.next_client_entities its
+    // object (see sv_packet_states). Returns true when that object already
+    // holds the state ent.
+    function SV_ReservePacketStates(ent) {
+      var slot = svs.next_client_entities % svs.num_client_entities
+      var prev
+      var other
+      var size
+      var pos = -1
+      var k
+
+      if (svs.next_client_entities <= sv_packet_taken) {
+        // the count of the entities started again (after a week): the
+        // objects start again too, as new ones
+        SV_SetPacketStates()
       }
+      sv_packet_taken = svs.next_client_entities
+
+      // the entity in the frame before (both lists are sorted by number)
+      prev = sv_packet_prev
+      if (prev !== null) {
+        while (sv_packet_prevpos < prev.num_entities) {
+          k = (prev.first_entity + sv_packet_prevpos) % svs.num_client_entities
+          other = svs.packet_entities[k]
+          if (other.number >= ent.number) {
+            if (other.number === ent.number && SV_SameEntityState(other, ent)) {
+              pos = sv_packet_slots[k]
+            }
+            break
+          }
+          sv_packet_prevpos = sv_packet_prevpos + 1
+        }
+      }
+
+      if (pos < 0) {
+        size = sv_packet_states.length
+        for (k = 0; k < size; k++) {
+          pos = (sv_packet_next + k) % size
+          if (sv_packet_last[pos] < sv_packet_oldest) {
+            break
+          }
+        }
+        if (k === size) {
+          // a frame holds every object: one object more
+          pos = size
+          sv_packet_states.push(new entity_state_t())
+          sv_packet_last.push(-1)
+        }
+        sv_packet_next = (pos + 1) % sv_packet_states.length
+        sv_packet_last[pos] = svs.next_client_entities
+        sv_packet_slots[slot] = pos
+        svs.packet_entities[slot] = sv_packet_states[pos]
+        return false
+      }
+      sv_packet_last[pos] = svs.next_client_entities
+      sv_packet_slots[slot] = pos
+      svs.packet_entities[slot] = sv_packet_states[pos]
+      return true
     }
 
     // JS only: sv_packet_oldest while newframe is written (its old entities
@@ -394768,17 +396478,21 @@
       // copy the entity states out
       frame.first_entity = svs.next_client_entities
       frame.num_entities = 0
-      SV_FindPacketOldest(frame) // JS: see sv_packet_states
+      // JS: see sv_packet_states
+      SV_FindPacketOldest(frame)
+      sv_packet_prev =
+        cl.frames[(cl.netchan.outgoing_sequence - 1) & SV_UPDATE_MASK()]
+      sv_packet_prevpos = 0
 
       for (i = 0; i < frame_ents.num_entities; i++) {
-        // JS: first the objects of the slots, if needed (see sv_packet_states)
-        if (svs.next_client_entities - sv_packet_oldest >= sv_packet_states) {
-          SV_ReservePacketStates()
+        // JS: first the object of the slot; one that holds the state already
+        // is not copied again (see sv_packet_states)
+        if (!SV_ReservePacketStates(frame_ents.entities[i])) {
+          // add it to the circular packet_entities array
+          var state =
+            svs.packet_entities[svs.next_client_entities % svs.num_client_entities]
+          state.copyFrom(frame_ents.entities[i])
         }
-        // add it to the circular packet_entities array
-        var state =
-          svs.packet_entities[svs.next_client_entities % svs.num_client_entities]
-        state.copyFrom(frame_ents.entities[i])
         svs.next_client_entities = svs.next_client_entities + 1
         frame.num_entities = frame.num_entities + 1
       }
@@ -395224,7 +396938,15 @@
 
     function SV_PEntityOfEntIndex(iEntIndex, allentities) {
       if (iEntIndex >= 0 && iEntIndex < FI.GameInfo.max_edicts) {
-        var pEdict = SV_EdictNum(iEntIndex)
+        // JS: an edict not made yet is free (see SV_LoadProgs), and this
+        // returns a free edict only for the world or a Quake game: only then it
+        // is made. The game asks for every index up to maxEntities.
+        var pEdict =
+          iEntIndex < svgame.edicts.length ||
+          !iEntIndex ||
+          FBitSet(host.features, ENGINE_QUAKE_COMPATIBLE)
+            ? SV_EdictNum(iEntIndex)
+            : null
         var player = allentities
           ? iEntIndex <= svs.maxclients
           : iEntIndex < svs.maxclients
@@ -396312,6 +398034,19 @@
       pEdict.v.controller[2] = 0x7f
       pEdict.v.controller[3] = 0x7f
       pEdict.free = false
+    }
+
+    // JS only: makes the edicts that are not made yet, up to n (not included),
+    // as SV_LoadProgs leaves all of them in C: zeroed and free (see there)
+    function SV_WebMakeEdicts(n) {
+      var e
+
+      while (svgame.edicts.length < n) {
+        e = new edict_t()
+        e.index = svgame.edicts.length
+        e.free = true // mark all edicts as freed
+        svgame.edicts.push(e)
+      }
     }
 
     /*
@@ -398715,7 +400450,11 @@
 
     =============
     */
-    // JS: the offset of an edict is its index (PORTING.md, "Other shared data")
+    // JS: the offset of an edict is its index (PORTING.md, "Other shared data").
+    // An edict not made yet (see SV_LoadProgs) gives null: the game passes such
+    // an offset only to walk the edicts (UTIL_EntitiesInBox and
+    // UTIL_MonstersInSphere), which stop at null, and every edict after the
+    // ones made is free, so C's walk skips them all.
     function pfnPEntityOfEntOffset(iEntOffset) {
       var pEdict = svgame.edicts[iEntOffset]
 
@@ -398788,7 +400527,9 @@
         return null
       }
 
-      for (var i = 0; i < FI.GameInfo.max_edicts; i++) {
+      // JS: only the edicts made (see SV_LoadProgs): the game has never seen
+      // the entvars_t of the others
+      for (var i = 0; i < svgame.edicts.length; i++) {
         var pEdict = SV_EdictNum(i)
 
         // g-cont: we should compare pointers
@@ -399666,7 +401407,7 @@
         }
 
         // unreliable event (stores in queue)
-        es = cl.events
+        es = SV_WebClientEvents(cl) // JS: made at its first use
         bestslot = -1
 
         if (FBitSet(flags, FEV_UPDATE)) {
@@ -400850,7 +402591,6 @@
       var GiveFnptrsToDll
       var GiveNewDllFuncs
       var init_entity_api = false
-      var i
 
       if (svgame.hInstance) {
         return true
@@ -400991,12 +402731,12 @@
 
       svgame.globals.maxEntities = FI.GameInfo.max_edicts
       svgame.globals.maxClients = svs.maxclients
-      // JS: the edicts are an Array of edict_t, each with its JS-only index
-      svgame.edicts = Q_array(FI.GameInfo.max_edicts, function (n) {
-        var e = new edict_t()
-        e.index = n
-        return e
-      })
+      // JS: the edicts are an Array of edict_t, each with its JS-only index.
+      // C allocates all GI->max_edicts of them (1800 for Counter-Strike); a map
+      // uses a few hundred. So the Array holds the edicts made so far, at least
+      // svgame.numEntities of them: SV_EdictNum makes an edict the first time
+      // it is reached (SV_WebMakeEdicts), free and zeroed, as here in C.
+      svgame.edicts = []
       // JS: the states of the static entities and the baselines are made at
       // their first use (pfnMakeStatic, SV_CreateBaseline and
       // SV_EmitPacketEntities), zeroed as in C: the game makes no static
@@ -401005,9 +402745,8 @@
       svs.baselines = Q_array(FI.GameInfo.max_edicts, null)
       svgame.numEntities = svs.maxclients + 1 // clients + world
 
-      for (i = 0; i < FI.GameInfo.max_edicts; i++) {
-        svgame.edicts[i].free = true // mark all edicts as freed
-      }
+      // JS: mark all edicts as freed: SV_WebMakeEdicts makes each one free
+      SV_WebMakeEdicts(svgame.numEntities)
 
       Cvar_FullSet("host_gameloaded", "1", FCVAR_READ_ONLY)
       SV_AllocStringPool()
@@ -401949,8 +403688,7 @@
       oldentities = svs.packet_entities
       if (!oldentities || oldentities.length !== svs.num_client_entities) {
         svs.packet_entities = Q_array(svs.num_client_entities, null)
-        sv_packet_states = 0
-        SV_SetPacketStates(SV_PACKET_STATES)
+        SV_SetPacketStates()
       }
       Con_Reportf(
         "%s alloced by server packet entities\n",
@@ -401960,6 +403698,11 @@
       // init network stuff
       NET_Config(svs.maxclients > 1, true)
       svgame.numEntities = svs.maxclients + 1 // clients + world
+      // JS: the edicts of the new clients, when the game is loaded (see
+      // SV_LoadProgs: there are always svgame.numEntities)
+      if (svgame.edicts) {
+        SV_WebMakeEdicts(svgame.numEntities)
+      }
       sv_maxclients.flags = ClearBits(sv_maxclients.flags, FCVAR_CHANGED)
     }
 
@@ -407642,7 +409385,8 @@
         }
 
         if (svgame.pmove.numvisent < MAX_PHYSENTS) {
-          pe = svgame.pmove.visents[svgame.pmove.numvisent]
+          // JS: made at its first use (Q_lazyat, see playermove_t)
+          pe = Q_lazyat(svgame.pmove.visents, svgame.pmove.numvisent, physent_t)
           if (SV_CopyEdictToPhysEnt(pe, check)) {
             svgame.pmove.numvisent = svgame.pmove.numvisent + 1
           }
@@ -407697,7 +409441,8 @@
         }
 
         if (svgame.pmove.numphysent < MAX_PHYSENTS) {
-          pe = svgame.pmove.physents[svgame.pmove.numphysent]
+          // JS: made at its first use (Q_lazyat, see playermove_t)
+          pe = Q_lazyat(svgame.pmove.physents, svgame.pmove.numphysent, physent_t)
 
           if (SV_CopyEdictToPhysEnt(pe, check)) {
             svgame.pmove.numphysent = svgame.pmove.numphysent + 1
@@ -407756,7 +409501,8 @@
           return
         }
 
-        pe = svgame.pmove.moveents[svgame.pmove.nummoveent]
+        // JS: made at its first use (Q_lazyat, see playermove_t)
+        pe = Q_lazyat(svgame.pmove.moveents, svgame.pmove.nummoveent, physent_t)
         if (SV_CopyEdictToPhysEnt(pe, check)) {
           svgame.pmove.nummoveent = svgame.pmove.nummoveent + 1
         }
@@ -410940,11 +412686,11 @@
     Q_linkClasses(DLL_CLASSES)
     return DLL_EXPORTS
   }
-  CS_LIBRARIES.filesystem = CS_filesystem
-  CS_LIBRARIES.ref = CS_ref
-  CS_LIBRARIES.menu = CS_menu
-  CS_LIBRARIES.client = CS_client
-  CS_LIBRARIES.server = CS_server
-  CS_LIBRARIES.engine = CS_engine
-  CS_engine()
+  CS_LIBRARIES.filesystem = CS_LibraryOnce(CS_filesystem)
+  CS_LIBRARIES.ref = CS_LibraryOnce(CS_ref)
+  CS_LIBRARIES.menu = CS_LibraryOnce(CS_menu)
+  CS_LIBRARIES.client = CS_LibraryOnce(CS_client)
+  CS_LIBRARIES.server = CS_LibraryOnce(CS_server)
+  CS_LIBRARIES.engine = CS_LibraryOnce(CS_engine)
+  CS_LIBRARIES.engine()
 })()
