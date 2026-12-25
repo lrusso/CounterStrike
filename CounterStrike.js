@@ -122412,6 +122412,10 @@
     =====================
     */
     var HUD_WeaponsPostThink_lasthealth = 0
+    // JS only: whether the weapon was reloading in the last command run with
+    // g_runfuncs, before or after its ItemPostFrame, or there was no weapon to
+    // predict (see the forced animation)
+    var HUD_WeaponsPostThink_inreload = 0
     // JS: the float -0.001f of HUD_WeaponsPostThink, made once
     var HUD_WeaponsPostThink_minTime = Q_fround(-0.001)
 
@@ -122421,6 +122425,7 @@
       var pWeapon = null
       var flags
       var flMsec
+      var fInReload // JS only
 
       HUD_InitClientWeapons()
 
@@ -122573,6 +122578,11 @@
 
       // We are not predicting the current weapon, just bow out here.
       if (!pWeapon) {
+        // JS only: a reload under way when the prediction comes back (cl_lw 1
+        // again) was shown by the server's animation: do not force it again
+        if (g_runfuncs) {
+          HUD_WeaponsPostThink_inreload = 1
+        }
         return
       }
 
@@ -122695,6 +122705,9 @@
         player.m_pActiveItem = pWeapon
       }
 
+      // JS only: m_fInReload before the weapon code runs (see the forced animation)
+      fInReload = pWeapon.m_fInReload
+
       // Don't go firing anything if we have died.
       // Or if we don't have a weapon model deployed
       if (
@@ -122772,6 +122785,27 @@
       if (g_runfuncs && HUD_GetWeaponAnim() !== to.client.weaponanim) {
         // Force a fixed anim down to viewmodel
         HUD_SendWeaponAnim(to.client.weaponanim, to.client.m_iId, 2, 1)
+      } else if (
+        g_runfuncs &&
+        fInReload &&
+        !HUD_WeaponsPostThink_inreload &&
+        to.client.m_iId === from.client.m_iId
+      ) {
+        // JS: also when the weapon comes reloading from a reload that no command
+        // run with g_runfuncs began: the server began it a command before the
+        // prediction (a m_flNextPrimaryAttack between -0.001 and 0 reaches the
+        // client as 0, by the delta; the ammo of a buy reaches it after the
+        // server's reload). HUD_GetWeaponAnim then may still be the reload of the
+        // time before (the Deagle sends no idle animation), and the gun stayed
+        // open while it reloaded (see PORTING.md, "Changes in behaviour"). Not
+        // in a command that switches weapons: the switch ends the reload, and
+        // Deploy has just sent the draw animation of the new weapon.
+        HUD_SendWeaponAnim(to.client.weaponanim, to.client.m_iId, 2, 1)
+      }
+
+      // JS only
+      if (g_runfuncs) {
+        HUD_WeaponsPostThink_inreload = fInReload || pWeapon.m_fInReload ? 1 : 0
       }
 
       if (pWeapon.m_iPrimaryAmmoType < MAX_AMMO_TYPES) {
@@ -180795,6 +180829,8 @@
 
     CHalfLifeMultiplay.prototype.CleanUpMap = function () {
       var pDefuser
+      var pBomb // JS only
+      var i // JS only
 
       UTIL_RestartOther("multi_manager")
 
@@ -180834,6 +180870,20 @@
       UTIL_RestartOther("env_laser")
       UTIL_RestartOther("trigger_auto")
       UTIL_RestartOther("trigger_multiple")
+
+      // JS: a planted C4 that is still there (the Terrorists won by killing every
+      // CT) stops its beep on the clients before it goes. C stops nothing, and
+      // the last beep (c4_beep1.wav to c4_beep5.wav, 1.5 s each, on CHAN_VOICE)
+      // played on into the new round. All five names: C4Think changes
+      // m_sBeepName before it plays the next beep.
+      pBomb = null
+      while ((pBomb = UTIL_FindEntityByClassname(pBomb, "grenade"))) {
+        if (pBomb.m_bIsC4) {
+          for (i = 1; i <= 5; i++) {
+            STOP_SOUND(pBomb.edict(), CHAN_VOICE, "weapons/c4_beep" + i + ".wav")
+          }
+        }
+      }
 
       // Remove grenades and C4
       UTIL_RemoveOther("grenade")
@@ -279196,6 +279246,7 @@
       var pBombDefuser = this.m_pBombDefuser.Entity()
       var frags
       var iOnGround
+      var i // JS only
 
       if (bDefused) {
         // if the defuse process has ended, kill the c4
@@ -279232,6 +279283,13 @@
             SND_STOP,
             0
           )
+          // JS: the beep itself is stopped too. C4Think plays it on CHAN_VOICE,
+          // which the stop above (CHAN_STATIC, c4_beep5.wav alone) does not
+          // reach: in C the last beep played on for up to 1.5 s after the defuse.
+          // All five names, as in CHalfLifeMultiplay::CleanUpMap.
+          for (i = 1; i <= 5; i++) {
+            STOP_SOUND(this.edict(), CHAN_VOICE, "weapons/c4_beep" + i + ".wav")
+          }
           EMIT_SOUND(
             ENT(pBombDefuser.pev),
             CHAN_WEAPON,
