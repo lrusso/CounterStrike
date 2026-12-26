@@ -181496,6 +181496,9 @@
 
       this.m_bTargetBombed = false // whether or not the bomb has been bombed
       this.m_bBombDefused = false // whether or not the bomb has been defused
+      // JS only: the edict of the last C4 that blew up, whose sounds CleanUpMap
+      // stops (edict_t *)
+      this.m_pentBlownBomb = null
 
       this.m_bMapHasBombTarget = false
       this.m_bMapHasBombZone = false
@@ -181782,6 +181785,7 @@
     CHalfLifeMultiplay.prototype.CleanUpMap = function () {
       var pDefuser
       var pBomb // JS only
+      var pentBlown // JS only
       var i // JS only
 
       UTIL_RestartOther("multi_manager")
@@ -181835,6 +181839,21 @@
             STOP_SOUND(pBomb.edict(), CHAN_VOICE, "weapons/c4_beep" + i + ".wav")
           }
         }
+      }
+
+      // JS: the explosion of the C4 stops too. A planted bomb can still blow up
+      // in the seconds before the restart (the Terrorists won by killing every
+      // CT), and its sounds (c4_explode1.wav, 3.7 s, on CHAN_WEAPON, and one of
+      // debris1.wav to debris3.wav, up to 2.7 s, on CHAN_VOICE) played on into
+      // the new round. CGrenade::Smoke2 removes the bomb 0.85 s after it blows
+      // up: the engine sends the stop of a freed edict too (SV_StartSound).
+      pentBlown = this.m_pentBlownBomb
+      if (pentBlown) {
+        STOP_SOUND(pentBlown, CHAN_WEAPON, "weapons/c4_explode1.wav")
+        for (i = 1; i <= 3; i++) {
+          STOP_SOUND(pentBlown, CHAN_VOICE, "weapons/debris" + i + ".wav")
+        }
+        this.m_pentBlownBomb = null
       }
 
       // Remove grenades and C4
@@ -279260,6 +279279,9 @@
           )
           break
       }
+
+      // JS: so that CHalfLifeMultiplay::CleanUpMap stops these sounds
+      CSGameRules().m_pentBlownBomb = this.edict()
 
       this.pev.effects = this.pev.effects | EF_NODRAW
       this.SetThink(CGrenade.prototype.Smoke2)
@@ -404076,6 +404098,20 @@
       SV_LinkEdict(e, false)
     }
 
+    // JS only: whether a sound message is the stop of a sound of an edict that
+    // was freed (its sounds may still play on the clients). C sends nothing
+    // for a freed edict; the port sends such a stop with the number of the
+    // edict, which is all the client needs (S_AlterChannel): ReGameDLL's
+    // CHalfLifeMultiplay::CleanUpMap stops so the sounds of a C4 that blew up
+    // and was removed (PORTING.md, "Changes in behaviour").
+    function SV_WebFreedEdictStop(ent, flags) {
+      if (!ent || !ent.free || !FBitSet(flags, SND_STOP)) {
+        return false
+      }
+
+      return ent.index > 0 && ent.index < FI.GameInfo.max_edicts
+    }
+
     /*
     =================
     SV_BuildSoundMsg
@@ -404156,7 +404192,8 @@
 
       spawn = FBitSet(flags, SND_RESTORE_POSITION) ? false : true
 
-      if (SV_IsValidEdict(ent)) {
+      // JS: a freed edict's stop too (SV_WebFreedEdictStop)
+      if (SV_IsValidEdict(ent) || SV_WebFreedEdictStop(ent, flags)) {
         entityIndex = NUM_FOR_EDICT(ent)
       } else {
         entityIndex = 0 // assume world
@@ -404213,7 +404250,8 @@
       var msg_dest
       var origin = [0, 0, 0]
 
-      if (!SV_IsValidEdict(ent)) {
+      // JS: a freed edict's stop goes out too (SV_WebFreedEdictStop)
+      if (!SV_IsValidEdict(ent) && !SV_WebFreedEdictStop(ent, flags)) {
         return
       }
 
