@@ -45,11 +45,8 @@ var TERSER_OPTIONS = [
 var NOTICE =
   "/* CounterStrike: xash3d-fwgs, cs16-client, ReGameDLL_CS and mainui_cpp in " +
   "JavaScript. A combined work: parts under the GNU GPL 3.0 or later, the GPL " +
-  "2.0 or later, the MIT and BSD licenses and the public domain, and parts of " +
-  "the Half-Life 1 SDK under Valve's license (free, non-commercial use with " +
-  "Valve's games only; not compatible with the GPL). Given free of charge, for " +
-  "non-commercial use, with no game data. See LICENSE.TXT and " +
-  "LICENSE-OTHERS.TXT. */\n"
+  "2.0 or later, the MIT and BSD licenses and the public domain. With no game " +
+  "data. See LICENSE.TXT and LICENSE-OTHERS.TXT. */\n"
 
 function megabytes(bytes) {
   return (bytes / 1048576).toFixed(2) + " MB"

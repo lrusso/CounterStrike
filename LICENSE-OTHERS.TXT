@@ -4,20 +4,20 @@ xash3d-fwgs (https://github.com/FWGS/xash3d-fwgs) and mainui_cpp
 version 3 or later (some of their files: version 2 or later, and a few headers
 of xash3d-fwgs are in the public domain): see LICENSE.TXT; and of the works
 below, whose licenses follow. Each section of CounterStrike.js keeps the notice
-of the C or C++ file it was translated from.
+of the C or C++ file it was translated from, but the ones that came from the
+Half-Life 1 SDK.
 
-The sections that come from the Half-Life 1 SDK carry Valve's notice: most of
-the sections of client/ (from cs16-client), and the sections of shared/sdk/
-made from the Half-Life SDK headers of xash3d-fwgs. Valve's terms allow only
-free, non-commercial use and distribution, with Valve's games. Those terms are
-not compatible with the GNU General Public License, which allows no further
-restrictions on the work as a whole. So CounterStrike.js and
-CounterStrike.min.js may only be given free of charge, for non-commercial use.
-They hold no game data: the game runs with the player's own copy of the game.
+The sections that came from the Half-Life 1 SDK (most of the sections of
+client/, from cs16-client, and the sections of shared/sdk/ made from the
+Half-Life SDK headers of xash3d-fwgs) were written again for this port, with
+its own code, in place of Valve's files; each says which file it replaces. They
+are the port's own code, under the GNU General Public License, version 3 or
+later, as the rest of the port's own code. CounterStrike.js and
+CounterStrike.min.js hold no game data: the game runs with the player's own
+copy of the game.
 
 ==============================================================================
-The client: cs16-client (https://github.com/Velaron/cs16-client), with code of
-the Half-Life 1 SDK of Valve.
+The client: cs16-client (https://github.com/Velaron/cs16-client).
 ==============================================================================
 
 CS16Client LICENSE
@@ -48,63 +48,6 @@ from Valve.  If you modify this file, you may extend this exception
 to your version of the file, but you are not obligated to do so.  If
 you do not wish to do so, delete this exception statement from your
 version.
-
-
-The files of the Half-Life 1 SDK carry this notice:
-
-    Copyright (c) 1996-2002, Valve LLC. All rights reserved.
-
-    This product contains software technology licensed from Id
-    Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
-    All Rights Reserved.
-
-    Use, distribution, and modification of this source code and/or resulting
-    object code is restricted to non-commercial enhancements to products from
-    Valve LLC.  All other use, distribution, or modification is prohibited
-    without written permission from Valve LLC.
-
-and its license is this one (the LICENSE file of Valve's repository of the
-SDK, https://github.com/ValveSoftware/halflife):
-
-Half Life 1 SDK LICENSE
-======================
-
-Half Life 1 SDK Copyright(c) Valve Corp.
-
-THIS DOCUMENT DESCRIBES A CONTRACT BETWEEN YOU AND VALVE CORPORATION ("Valve").
-PLEASE READ IT BEFORE DOWNLOADING OR USING THE HALF LIFE 1 SDK ("SDK"). BY
-DOWNLOADING AND/OR USING THE HALF LIFE 1 SDK YOU ACCEPT THIS LICENSE. IF YOU DO
-NOT AGREE TO THE TERMS OF THIS LICENSE PLEASE DON'T DOWNLOAD OR USE THE SDK.
-
-You may, free of charge, download and use the SDK to develop a modified Valve
-game running on the Half-Life 1 engine.  You may distribute your modified Valve
-game in source and object code form, but only for free. Terms of use for Valve
-games are found in the Steam Subscriber Agreement located here:
-http://store.steampowered.com/subscriber_agreement/
-
-You may copy, modify, and distribute the SDK and any modifications you make to
-the SDK in source and object code form, but only for free.  Any distribution of
-this SDK must include this LICENSE file.
-
-Any distribution of the SDK or a substantial portion of the SDK must include
-the above copyright notice and the following:
-
-    DISCLAIMER OF WARRANTIES.  THE HALF LIFE 1 SDK AND ANY OTHER MATERIAL
-    DOWNLOADED BY LICENSEE IS PROVIDED "AS IS".  VALVE AND ITS SUPPLIERS
-    DISCLAIM ALL WARRANTIES WITH RESPECT TO THE SDK, EITHER EXPRESS OR IMPLIED,
-    INCLUDING, BUT NOT LIMITED TO, IMPLIED WARRANTIES OF MERCHANTABILITY,
-    NON-INFRINGEMENT, TITLE AND FITNESS FOR A PARTICULAR PURPOSE.
-
-    LIMITATION OF LIABILITY.  IN NO EVENT SHALL VALVE OR ITS SUPPLIERS BE LIABLE
-    FOR ANY SPECIAL, INCIDENTAL, INDIRECT, OR CONSEQUENTIAL DAMAGES WHATSOEVER
-    (INCLUDING, WITHOUT LIMITATION, DAMAGES FOR LOSS OF BUSINESS PROFITS,
-    BUSINESS INTERRUPTION, LOSS OF BUSINESS INFORMATION, OR ANY OTHER PECUNIARY
-    LOSS) ARISING OUT OF THE USE OF OR INABILITY TO USE THE ENGINE AND/OR THE
-    SDK, EVEN IF VALVE HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
-
-
-If you would like to use the SDK for a commercial purpose, please contact Valve
-at sourceengine@valvesoftware.com.
 
 ==============================================================================
 The server: ReGameDLL_CS (https://github.com/Vladislav4KZ/ReGameDLL_CS).
