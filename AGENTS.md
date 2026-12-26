@@ -109,6 +109,14 @@ The conflict itself stays (see "Known limitations").
 
 The bomb's explosion (2026-12-26): the user reported "the explosion of the bomb goes on when the second round starts" (a bug "very similar" to the beep). A planted bomb can still blow up in the 5 s before the restart, after the Terrorists won by killing every CT: `c4_explode1.wav` (3.7 s, `CHAN_WEAPON`) and a debris sound (up to 2.7 s, `CHAN_VOICE`) played on into the new round, as in C. Now `CGrenade::Explode2` keeps the bomb's edict (`m_pentBlownBomb`, JS only, in the game rules) and `CHalfLifeMultiplay::CleanUpMap` stops the four names on it. The bomb has usually been removed by then (`Smoke2`, 0.85 s after it blows up), and xash sends no sound for a freed edict, so the engine now sends a stop of a freed edict too (`SV_WebFreedEdictStop`, `engine/server/sv_game.js`). Checked in headless Chrome with a bomb that blew up 1 s before the restart: with the old code `c4_explode1.wav` still played 2 s into the new round, with the new one the channels end at the restart.
 
+Then the user asked for 10 agents to check the bug and the fix, 20 minutes each. A loss of the network stopped 8 of them after about 6 minutes; they were resumed with what they had done, and the user asked for the whole 20 minutes again. All 10 found it fixed, with no regression:
+
+- the user's path (a real Terrorist win by elimination), blasts from 0.45 to 4.5 s before the restart (the bomb still there, and already freed), the bomb's edict reused by another entity, `sv_restart 1`, a map change, `--es5`;
+- the audio the page plays: the old code kept the explosion up to 2.96 s into the new round, the new one is silent from 0.17 s after the restart (the mixer's lead);
+- a round ended by the blast still plays the whole explosion; the beep and the defuse work as before; the only freed-edict stops the engine sends are the bomb's four, and no other sound is cut at a restart.
+
+One agent offered a guard (the edict's `serialnumber`) for a case never seen: an HE grenade that takes the freed bomb's edict and blows up in the last 2.7 s before the restart would lose its debris sound, which uses the same names. The user said to leave it as it is: do not add it unless the user asks.
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
