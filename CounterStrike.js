@@ -52111,6 +52111,7 @@
       skychain = null
 
       tr.framecount = tr.visframecount = 1 // no dlight cache
+      R_WebGlowHitboxes.length = 0 // JS: their frames were counted on the last map
       gl_lms.current_lightmap_texture = 0
       tr.modelviewIdentity = false
       tr.realframecount = 1
@@ -52384,6 +52385,87 @@
       return R_CullModel(e, sprite_mins, sprite_maxs)
     }
 
+    // JS only: the fraction of the segment from start to end where it enters
+    // the box from lo to hi: 0.0 when the box holds start, 2.0 when the
+    // segment misses the box
+    function R_WebSegmentBoxFraction(start, end, lo, hi) {
+      var tmin = 0.0
+      var tmax = 1.0
+      var d
+      var t0
+      var t1
+      var j
+
+      for (j = 0; j < 3; j++) {
+        d = end[j] - start[j]
+
+        if (d === 0.0) {
+          if (start[j] < lo[j] || start[j] > hi[j]) {
+            return 2.0 // parallel to these planes, and outside them
+          }
+        } else {
+          t0 = (lo[j] - start[j]) / d
+          t1 = (hi[j] - start[j]) / d
+          tmin = Q_max(tmin, Q_min(t0, t1))
+          tmax = Q_min(tmax, Q_max(t0, t1))
+        }
+      }
+
+      return tmin <= tmax ? tmin : 2.0
+    }
+
+    var R_WebGlowPlayerFraction_lo = [0, 0, 0]
+    var R_WebGlowPlayerFraction_hi = [0, 0, 0]
+
+    // JS only: the fraction of the segment from start to end where it first
+    // enters the body of a player drawn in this pass, alive (not SOLID_NOT),
+    // or 1.0. The body is the hitboxes of its model and of its weapon, where
+    // the bones of this frame put them (R_WebGlowHitboxFraction,
+    // gl_studio.js); the box of the player (its mins and maxs) when none were
+    // saved. A hitbox, or a box, that holds start is left out: the view can
+    // be inside a player (a camera against a wall behind its target), and C
+    // does not draw the player whose eyes it is at.
+    // R_SpriteGlowBlend hides a glow sprite behind a player with it: its
+    // trace leaves the players out (the visible entities of the engine's
+    // CL_AddLinksToPmove have none of them, and r_traceglow 0 leaves out every
+    // studio model), and glow sprites are drawn without the depth test, so
+    // the light of a planted C4 showed over a player in front of it
+    // (PORTING.md, "Changes in behaviour").
+    function R_WebGlowPlayerFraction(start, end) {
+      var lo = R_WebGlowPlayerFraction_lo
+      var hi = R_WebGlowPlayerFraction_hi
+      var best = 1.0
+      var e
+      var frac
+      var i
+
+      for (i = 0; i < tr.draw_list.num_solid_entities; i++) {
+        e = tr.draw_list.solid_entities[i]
+
+        if (!e.player || e.curstate.solid === SOLID_NOT) {
+          continue
+        }
+
+        frac = R_WebGlowHitboxFraction(e, start, end)
+
+        if (frac < 0.0) {
+          VectorAdd(e.origin, e.curstate.mins, lo)
+          VectorAdd(e.origin, e.curstate.maxs, hi)
+          frac = R_WebSegmentBoxFraction(start, end, lo, hi)
+
+          if (frac === 0.0) {
+            continue // the box holds start
+          }
+        }
+
+        if (frac < best) {
+          best = frac
+        }
+      }
+
+      return best
+    }
+
     /*
     ================
     R_GlowSightDistance
@@ -52406,6 +52488,14 @@
         )
 
         if ((1.0 - trace.fraction) * dist > 8.0) {
+          return 0.0
+        }
+
+        // JS: a player in front of the glow hides it too, with the same 8 units
+        // (R_WebGlowPlayerFraction)
+        var frac = R_WebGlowPlayerFraction(RI.rvp.vieworigin, origin)
+
+        if ((1.0 - frac) * dist > 8.0) {
           return 0.0
         }
       }
@@ -55481,6 +55571,8 @@
         return
       }
 
+      R_WebGlowSaveHitboxes() // JS: see there
+
       // JS: the vectors of the vertices and normals of this submodel, made when
       // its model loaded (R_StudioModelAllocVerts): here only checked
       R_StudioAllocVerts(Q_max(m_pSubModel.numverts, m_pSubModel.numnorms))
@@ -55758,6 +55850,215 @@
         }
         TriEnd()
       }
+    }
+
+    // JS only: the hitgroup of the shield in the player models of
+    // Counter-Strike (HITGROUP_SHIELD of the game libraries)
+    var R_WEB_HITGROUP_SHIELD = 8
+
+    // JS only: the hitboxes of a living player drawn in a pass, where the
+    // bones of that frame put them (R_WebGlowSaveHitboxes): frame is the
+    // tr.framecount of the pass, header and parts the studio header saved
+    // last and how many were saved (the model, then its weapon), boxes the
+    // mstudiobbox_t, bones their matrix3x4 (12 numbers each), mins and maxs
+    // the box that holds them all; weaponheader the header of the last
+    // weapon saved, and weaponbones 1 for each of its bones with vertices
+    // (R_WebGlowBonesDrawn)
+    function r_web_hitboxes_t() {
+      this.frame = 0
+      this.header = null
+      this.parts = 0
+      this.numboxes = 0
+      this.boxes = []
+      this.bones = new Float64Array(0)
+      this.mins = [0, 0, 0]
+      this.maxs = [0, 0, 0]
+      this.weaponheader = null
+      this.weaponbones = new Uint8Array(MAXSTUDIOBONES)
+    }
+
+    // JS only: the r_web_hitboxes_t of each player, by entity index
+    var R_WebGlowHitboxes = []
+
+    // JS only: sets out[bone] to 1 for each bone of the model phdr that
+    // vertices of its submodels follow, and to 0 for the others
+    function R_WebGlowBonesDrawn(phdr, out) {
+      var psubmodel
+      var i
+      var j
+      var k
+
+      for (i = 0; i < MAXSTUDIOBONES; i++) {
+        out[i] = 0
+      }
+
+      for (i = 0; i < phdr.numbodyparts; i++) {
+        for (j = 0; j < phdr.bodyparts[i].nummodels; j++) {
+          psubmodel = phdr.bodyparts[i].models[j]
+
+          for (k = 0; k < psubmodel.numverts; k++) {
+            out[psubmodel.vertinfo[k]] = 1
+          }
+        }
+      }
+    }
+
+    // JS only: called by R_StudioDrawPoints for each submodel it draws. For a
+    // living player, saves the hitboxes of the model, with the bones of this
+    // frame, for R_WebGlowHitboxFraction: at its first submodel in the pass,
+    // then at the first submodel of its weapon (whose bones are merged after
+    // the model is drawn). The hitbox of the shield is left out: the player
+    // models have it at the left hand, with a shield or not (the server
+    // leaves it out with gamestate 1, Mod_HullForStudio), and a shield is
+    // drawn by the weapon model, which has hitboxes of its own. So are the
+    // hitboxes of the weapon on a bone that no vertex follows: the weapon
+    // models have them on the bone of the muzzle flash and on a copy of the
+    // bone of the hand, with nothing drawn in them (the hand is the player
+    // model's). The player models keep theirs: some of their bones (the
+    // neck, parts of the spine) have no vertices, but the body around them is
+    // drawn.
+    function R_WebGlowSaveHitboxes() {
+      var e = RI.currententity
+      var rec
+      var pbbox
+      var bone
+      var b
+      var n
+      var c
+      var h
+      var i
+      var j
+      var k
+
+      if (!e.player || e.curstate.solid === SOLID_NOT) {
+        return
+      }
+
+      rec = R_WebGlowHitboxes[e.index]
+
+      if (!rec) {
+        rec = R_WebGlowHitboxes[e.index] = new r_web_hitboxes_t()
+      }
+
+      if (rec.frame !== tr.framecount) {
+        rec.frame = tr.framecount
+        rec.header = null
+        rec.parts = 0
+        rec.numboxes = 0
+        ClearBounds(rec.mins, rec.maxs)
+      } else if (m_pStudioHeader === rec.header || rec.parts >= 2) {
+        return // another submodel of a model already saved
+      }
+
+      rec.header = m_pStudioHeader
+      rec.parts = rec.parts + 1
+      n = rec.numboxes + m_pStudioHeader.numhitboxes
+
+      if (rec.parts === 2 && rec.weaponheader !== m_pStudioHeader) {
+        rec.weaponheader = m_pStudioHeader
+        R_WebGlowBonesDrawn(m_pStudioHeader, rec.weaponbones)
+      }
+
+      if (rec.bones.length < n * 12) {
+        b = new Float64Array(n * 12)
+        b.set(rec.bones) // the bones of the model, when this is its weapon
+        rec.bones = b
+      }
+
+      b = rec.bones
+
+      for (i = 0; i < m_pStudioHeader.numhitboxes; i++) {
+        pbbox = m_pStudioHeader.hitboxes[i]
+
+        if (pbbox.group === R_WEB_HITGROUP_SHIELD) {
+          continue
+        }
+
+        if (rec.parts === 2 && !rec.weaponbones[pbbox.bone]) {
+          continue // nothing drawn on this bone of the weapon
+        }
+
+        bone = g_studio.bonestransform[pbbox.bone]
+        n = rec.numboxes * 12
+        rec.boxes[rec.numboxes] = pbbox
+        rec.numboxes = rec.numboxes + 1
+
+        for (j = 0; j < 3; j++) {
+          // the center of the hitbox in the world, and its half size along
+          // this axis of the world
+          c = bone[j][3]
+          h = 0.0
+
+          for (k = 0; k < 3; k++) {
+            b[n + 4 * j + k] = bone[j][k]
+            c = c + bone[j][k] * (pbbox.bbmin[k] + pbbox.bbmax[k]) * 0.5
+            h = h + Math.abs(bone[j][k]) * (pbbox.bbmax[k] - pbbox.bbmin[k]) * 0.5
+          }
+
+          b[n + 4 * j + 3] = bone[j][3]
+          rec.mins[j] = Q_min(rec.mins[j], c - h)
+          rec.maxs[j] = Q_max(rec.maxs[j], c + h)
+        }
+      }
+    }
+
+    var R_WebGlowHitboxFraction_start = [0, 0, 0]
+    var R_WebGlowHitboxFraction_end = [0, 0, 0]
+
+    // JS only: the fraction of the segment from start to end where it first
+    // enters a hitbox of the player e saved in this pass
+    // (R_WebGlowSaveHitboxes), or 1.0; a hitbox that holds start is left out.
+    // -1.0 when none were saved for it in this pass. Used by
+    // R_WebGlowPlayerFraction (gl_sprite.js).
+    function R_WebGlowHitboxFraction(e, start, end) {
+      var rec = R_WebGlowHitboxes[e.index]
+      var ls = R_WebGlowHitboxFraction_start
+      var le = R_WebGlowHitboxFraction_end
+      var best = 1.0
+      var frac
+      var b
+      var n
+      var i
+      var j
+
+      if (!rec || rec.frame !== tr.framecount || rec.numboxes === 0) {
+        return -1.0
+      }
+
+      if (R_WebSegmentBoxFraction(start, end, rec.mins, rec.maxs) > 1.0) {
+        return 1.0 // misses the box that holds them all
+      }
+
+      b = rec.bones
+
+      for (i = 0; i < rec.numboxes; i++) {
+        n = i * 12
+
+        // start and end in the space of the bone (Matrix3x4_VectorITransform)
+        for (j = 0; j < 3; j++) {
+          ls[j] =
+            (start[0] - b[n + 3]) * b[n + j] +
+            (start[1] - b[n + 7]) * b[n + 4 + j] +
+            (start[2] - b[n + 11]) * b[n + 8 + j]
+          le[j] =
+            (end[0] - b[n + 3]) * b[n + j] +
+            (end[1] - b[n + 7]) * b[n + 4 + j] +
+            (end[2] - b[n + 11]) * b[n + 8 + j]
+        }
+
+        frac = R_WebSegmentBoxFraction(
+          ls,
+          le,
+          rec.boxes[i].bbmin,
+          rec.boxes[i].bbmax
+        )
+
+        if (frac > 0.0 && frac < best) {
+          best = frac // 0.0: the hitbox holds start
+        }
+      }
+
+      return best
     }
 
     /*
