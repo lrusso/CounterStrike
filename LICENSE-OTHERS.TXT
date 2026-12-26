@@ -9,12 +9,14 @@ Half-Life 1 SDK.
 
 The sections that came from the Half-Life 1 SDK (most of the sections of
 client/, from cs16-client, and the sections of shared/sdk/ made from the
-Half-Life SDK headers of xash3d-fwgs) were written again for this port, with
-its own code, in place of Valve's files; each says which file it replaces. They
-are the port's own code, under the GNU General Public License, version 3 or
-later, as the rest of the port's own code. CounterStrike.js and
-CounterStrike.min.js hold no game data: the game runs with the player's own
-copy of the game.
+Half-Life SDK headers of xash3d-fwgs) were written again for this port in a
+clean room, in place of Valve's files; each says which file it replaces. One
+team described what each file does, without its code; another team, which saw
+neither Valve's code nor any earlier rewrite of it, wrote the new sections from
+those descriptions alone. They are the port's own code, under the GNU General
+Public License, version 3 or later, as the rest of the port's own code.
+CounterStrike.js and CounterStrike.min.js hold no game data: the game runs with
+the player's own copy of the game.
 
 ==============================================================================
 The client: cs16-client (https://github.com/Velaron/cs16-client).
