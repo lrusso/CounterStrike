@@ -40,6 +40,12 @@ var TERSER_OPTIONS = [
   "ascii_only=true,wrap_func_args=false",
 ]
 
+// The license asks for it: Terser takes out all the comments.
+var NOTICE =
+  "/* CounterStrike: xash3d-fwgs, cs16-client, ReGameDLL_CS and mainui_cpp in " +
+  "JavaScript. GPL 3.0 or later, with parts under other licenses: see " +
+  "LICENSE.TXT and LICENSE-OTHERS.TXT. */\n"
+
 function megabytes(bytes) {
   return (bytes / 1048576).toFixed(2) + " MB"
 }
@@ -74,7 +80,8 @@ function main() {
     process.exit(result.status || 1)
   }
 
-  text = fs.readFileSync(OUTPUT, "utf8")
+  text = NOTICE + fs.readFileSync(OUTPUT, "utf8")
+  fs.writeFileSync(OUTPUT, text)
   for (i = 0; i < text.length; i++) {
     if (text.charCodeAt(i) > 127) {
       throw new Error("CounterStrike.min.js has a character that is not ASCII")

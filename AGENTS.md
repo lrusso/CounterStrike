@@ -125,11 +125,13 @@ See `PORTING.md`, "Changes in behaviour", and "Known limitations" for what the a
 ```
 CounterStrike.htm   the page: zip button, spinner, embedCounterStrike, Ctrl+F (Cmd+F) for full screen, Ctrl+3 (Cmd+3) for the sound
 CounterStrike.js    all the code: 700 sections, one per C/C++ file (~417,000 lines, ~12 MB)
-CounterStrike.min.js  CounterStrike.js minified (one line, ~3.9 MB), made by tools/minify.js: the script the page loads
+CounterStrike.min.js  CounterStrike.js minified (the license notice and one line, ~3.9 MB), made by tools/minify.js: the script the page loads
 Cleaner.htm         removes from a game zip the files the port never reads, deflates the rest again
 README.md           the user's
 PORTING.md          how C and C++ are translated, the interfaces, the changes in behaviour
 AGENTS.md           this file
+LICENSE.TXT         GPL v3, the license of xash3d-fwgs (version 3 or later)
+LICENSE-OTHERS.TXT  the licenses of cs16-client (with the Half-Life SDK), ReGameDLL_CS and miniutl
 tools/check.js      ES5 and style checks of CounterStrike.js and the page (needs acorn)
 tools/chrome.js     runs the port in headless Chrome (debug copy, test page, steps, screenshots; --es5)
 tools/es5only.js    removes from a page everything ES5 does not have (chrome.js --es5)
@@ -141,7 +143,7 @@ tools/package.json  acorn, for check.js; the version of Terser, for minify.js
 
 `tools/prettier.js`, `tools/eslint.js` and `tools/es5only.js` were copied unchanged from `~/Downloads/GitHub/DoomJS/tools/` at the user's request (2026-12-22). The first two are the user's own scripts: never change them; their settings (`prettierConfig`, `lintConfig`) are the user's.
 
-Since the commit "Load a minified build of the port" (2026-12-22) the page loads `CounterStrike.min.js`, a minified copy of `CounterStrike.js`. The user made the first ones; since 2026-12-23 `node tools/minify.js` makes it (the user asked for a minifier in `tools/`, with `package.json`, whose output runs as well as the normal file). `CounterStrike.js` is still the source: every change goes there, and `node tools/minify.js` must be run after it, or the page runs the old code. Do not change `CounterStrike.min.js` by hand.
+Since the commit "Load a minified build of the port" (2026-12-22) the page loads `CounterStrike.min.js`, a minified copy of `CounterStrike.js`. The user made the first ones; since 2026-12-23 `node tools/minify.js` makes it (the user asked for a minifier in `tools/`, with `package.json`, whose output runs as well as the normal file). `CounterStrike.js` is still the source: every change goes there, and `node tools/minify.js` must be run after it, or the page runs the old code. Do not change `CounterStrike.min.js` by hand. Since 2026-12-25, at the user's request, `tools/minify.js` puts the license notice (`NOTICE`) before the code, since Terser takes out the comments.
 
 `tools/minify.js` runs Terser, at the version of `tools/package.json` (`devDependencies`, 5.36.0), through npx: npx keeps it in its own cache (`~/.npm/_npx`), so the project gets no `node_modules` folder, which `tools/prettier.js` and `tools/eslint.js` would read (they read every file under the folder they run in; checked). Do not run `npm install` in `tools/` for it. Its options: `--compress reduce_funcs=false --mangle --format ascii_only=true,wrap_func_args=false`. With Terser's default compression (the user's earlier file), functions called from one place are inlined as function expressions, which make a closure at each call (the studio code, every frame): about 18 MB more garbage a second in a match, and about 60 MB more of the tab while playing; and the `\u` escapes became characters above U+00FF, which made Chrome keep the 3.9 MB of text as two-byte (7.4 MB). Measured in the real page against `CounterStrike.js`: the same frames and the one violation, 8 MB less at the menu (the shorter text), and the same packets and console in the deterministic run. The tools read `CounterStrike.js` itself (`check.js`, `chrome.js`). To try a change in the real page before the user makes the minified file again, copy `CounterStrike.htm` to the scratchpad with `CounterStrike.js` next to it, its script tag pointing to `CounterStrike.js`.
 
