@@ -449,6 +449,11 @@
         q_fillnumbers(arr, value, s, e)
         return arr
       }
+      // JS: a null (an Array of pointers emptied) has its own loop too
+      if (value === null) {
+        q_fillnull(arr, s, e)
+        return arr
+      }
       for (i = s; i < e; i++) {
         arr[i] = value
       }
@@ -492,6 +497,16 @@
     var i
     for (i = s; i < e; i++) {
       arr[i] = value
+    }
+  }
+
+  // JS only: the loop of Q_fill for a null into an Array of pointers. The
+  // literal null is stored without the checks that any value needs (R_DrawWorld
+  // empties 16,640 pointers a frame).
+  function q_fillnull(arr, s, e) {
+    var i
+    for (i = s; i < e; i++) {
+      arr[i] = null
     }
   }
 
@@ -3304,9 +3319,11 @@
     for (symbol = 0; symbol < n; symbol++) {
       count[length[ofs + symbol]] = count[length[ofs + symbol]] + 1
     }
-    Q_fill(fast, 0, 0, size)
+    // JS: the table is filled with zeros below, after the checks, and only
+    // when it is needed (the same table at the end)
     if (count[0] === n) {
       // no codes!
+      Q_fill(fast, 0, 0, size)
       return 0 // complete, but decode() will fail
     }
 
@@ -3316,6 +3333,7 @@
       left = left << 1 // one more bit, double codes left
       left = left - count[len] // deduct count from possible codes
       if (left < 0) {
+        Q_fill(fast, 0, 0, size)
         return left // over-subscribed--return negative
       }
     } // left > 0 means incomplete
@@ -3344,6 +3362,15 @@
     maxlen = Q_INFLATE_MAXBITS
     while (maxlen > Q_INFLATE_FASTBITS && count[maxlen] === 0) {
       maxlen = maxlen - 1
+    }
+    // JS: a complete code (left 0) with no code longer than Q_INFLATE_FASTBITS
+    // writes every entry of the first table (its codes split the values of the
+    // Q_INFLATE_FASTBITS bits that index it), and makes no second table: the
+    // zeros are needed only otherwise (the entries of no code, and the ones
+    // that the longer codes test for a new second table). Most code length
+    // codes and many distance codes are so.
+    if (left !== 0 || maxlen > Q_INFLATE_FASTBITS) {
+      Q_fill(fast, 0, 0, size)
     }
     subbits = maxlen - Q_INFLATE_FASTBITS
     next = size
@@ -5857,6 +5884,11 @@
   }
 
   function Q_stricmp(s1, s2) {
+    // JS: two equal strings are equal without a look at each character (the
+    // bone and sequence names of the studio code)
+    if (s1 === s2 && typeof s1 === "string") {
+      return 0
+    }
     return Q_strnicmp(s1, s2, 0x7fffffff)
   }
 
@@ -5864,16 +5896,26 @@
     var i
     var c1
     var c2
+    var len1
+    var len2
 
     if (s1 === null || s1 === undefined || s2 === null || s2 === undefined) {
       return (s1 ? 1 : 0) - (s2 ? 1 : 0)
     }
 
+    // JS: the lengths read once, and the case folded only where the two
+    // characters differ: the same result as tolower on each, faster
+    len1 = s1.length
+    len2 = s2.length
     for (i = 0; i < n; i++) {
-      c1 = i < s1.length ? tolower(s1.charCodeAt(i)) : 0
-      c2 = i < s2.length ? tolower(s2.charCodeAt(i)) : 0
+      c1 = i < len1 ? s1.charCodeAt(i) : 0
+      c2 = i < len2 ? s2.charCodeAt(i) : 0
       if (c1 !== c2) {
-        return c1 < c2 ? -1 : 1
+        c1 = tolower(c1)
+        c2 = tolower(c2)
+        if (c1 !== c2) {
+          return c1 < c2 ? -1 : 1
+        }
       }
       if (!c1) {
         break
@@ -8655,17 +8697,30 @@
   }
 
   function AddPointToBounds(v, mins, maxs) {
-    var i
     var val
 
-    for (i = 0; i < 3; i++) {
-      val = v[i]
-      if (val < mins[i]) {
-        mins[i] = val
-      }
-      if (val > maxs[i]) {
-        maxs[i] = val
-      }
+    // JS: the loop over the 3 axes written out (the bounds of every studio
+    // model drawn): the same tests and stores, in the same order
+    val = v[0]
+    if (val < mins[0]) {
+      mins[0] = val
+    }
+    if (val > maxs[0]) {
+      maxs[0] = val
+    }
+    val = v[1]
+    if (val < mins[1]) {
+      mins[1] = val
+    }
+    if (val > maxs[1]) {
+      maxs[1] = val
+    }
+    val = v[2]
+    if (val < mins[2]) {
+      mins[2] = val
+    }
+    if (val > maxs[2]) {
+      maxs[2] = val
     }
   }
 
@@ -9225,21 +9280,28 @@
     // decide if one of the quaternions is backwards
     var a = 0.0
     var b = 0.0
-    var i
 
-    for (i = 0; i < 4; i++) {
-      a = a + (p[i] - q[i]) * (p[i] - q[i])
-      b = b + (p[i] + q[i]) * (p[i] + q[i])
-    }
+    // JS: the loops over the 4 elements written out (the bones of every
+    // studio model): the same sums and stores, in the same order
+    a = a + (p[0] - q[0]) * (p[0] - q[0])
+    b = b + (p[0] + q[0]) * (p[0] + q[0])
+    a = a + (p[1] - q[1]) * (p[1] - q[1])
+    b = b + (p[1] + q[1]) * (p[1] + q[1])
+    a = a + (p[2] - q[2]) * (p[2] - q[2])
+    b = b + (p[2] + q[2]) * (p[2] + q[2])
+    a = a + (p[3] - q[3]) * (p[3] - q[3])
+    b = b + (p[3] + q[3]) * (p[3] + q[3])
 
     if (a > b) {
-      for (i = 0; i < 4; i++) {
-        qt[i] = -q[i]
-      }
+      qt[0] = -q[0]
+      qt[1] = -q[1]
+      qt[2] = -q[2]
+      qt[3] = -q[3]
     } else {
-      for (i = 0; i < 4; i++) {
-        qt[i] = q[i]
-      }
+      qt[0] = q[0]
+      qt[1] = q[1]
+      qt[2] = q[2]
+      qt[3] = q[3]
     }
   }
 
@@ -9255,8 +9317,9 @@
     var sclq
     var omega
     var sinom
-    var i
 
+    // JS: the loops over the elements written out (the bones of every studio
+    // model): the same products and sums, in the same order
     if (1.0 + cosom > 0.000001) {
       if (1.0 - cosom > 0.000001) {
         omega = Math.acos(cosom)
@@ -9268,9 +9331,10 @@
         sclq = t
       }
 
-      for (i = 0; i < 4; i++) {
-        qt[i] = sclp * p[i] + sclq * q[i]
-      }
+      qt[0] = sclp * p[0] + sclq * q[0]
+      qt[1] = sclp * p[1] + sclq * q[1]
+      qt[2] = sclp * p[2] + sclq * q[2]
+      qt[3] = sclp * p[3] + sclq * q[3]
     } else {
       qt[0] = -q[1]
       qt[1] = q[0]
@@ -9279,9 +9343,9 @@
       sclp = Math.sin((1.0 - t) * (0.5 * M_PI_F))
       sclq = Math.sin(t * (0.5 * M_PI_F))
 
-      for (i = 0; i < 3; i++) {
-        qt[i] = sclp * p[i] + sclq * qt[i]
-      }
+      qt[0] = sclp * p[0] + sclq * qt[0]
+      qt[1] = sclp * p[1] + sclq * qt[1]
+      qt[2] = sclp * p[2] + sclq * qt[2]
     }
   }
 
@@ -10177,7 +10241,10 @@
   latchedvars_t.prototype.copyFrom = function (src) {
     this.prevanimtime = src.prevanimtime
     this.sequencetime = src.sequencetime
-    Q_copynumbers(this.prevseqblending, src.prevseqblending)
+    // JS: the small arrays one element at a time, as the vectors: the same
+    // copy as Q_copynumbers, without its loop
+    this.prevseqblending[0] = src.prevseqblending[0]
+    this.prevseqblending[1] = src.prevseqblending[1]
     this.prevorigin[0] = src.prevorigin[0]
     this.prevorigin[1] = src.prevorigin[1]
     this.prevorigin[2] = src.prevorigin[2]
@@ -10186,14 +10253,21 @@
     this.prevangles[2] = src.prevangles[2]
     this.prevsequence = src.prevsequence
     this.prevframe = src.prevframe
-    Q_copynumbers(this.prevcontroller, src.prevcontroller)
-    Q_copynumbers(this.prevblending, src.prevblending)
+    this.prevcontroller[0] = src.prevcontroller[0]
+    this.prevcontroller[1] = src.prevcontroller[1]
+    this.prevcontroller[2] = src.prevcontroller[2]
+    this.prevcontroller[3] = src.prevcontroller[3]
+    this.prevblending[0] = src.prevblending[0]
+    this.prevblending[1] = src.prevblending[1]
   }
 
   latchedvars_t.prototype.clear = function () {
     this.prevanimtime = 0
     this.sequencetime = 0
-    Q_clearnumbers(this.prevseqblending, 0)
+    // JS: the small arrays one element at a time, as the vectors: the same as
+    // Q_clearnumbers, without its loop
+    this.prevseqblending[0] = 0
+    this.prevseqblending[1] = 0
     this.prevorigin[0] = 0
     this.prevorigin[1] = 0
     this.prevorigin[2] = 0
@@ -10202,8 +10276,12 @@
     this.prevangles[2] = 0
     this.prevsequence = 0
     this.prevframe = 0
-    Q_clearnumbers(this.prevcontroller, 0)
-    Q_clearnumbers(this.prevblending, 0)
+    this.prevcontroller[0] = 0
+    this.prevcontroller[1] = 0
+    this.prevcontroller[2] = 0
+    this.prevcontroller[3] = 0
+    this.prevblending[0] = 0
+    this.prevblending[1] = 0
   }
 
   // position_history_t: one sample of where an entity was, and at what time.
@@ -10287,7 +10365,7 @@
     // it has none yet); a source without one is a history of zeros, so an
     // Array this entity has is zeroed and kept
     if (src.ph !== null) {
-      Q_copynumbers(cl_entity_ph(this), src.ph)
+      cl_entity_phcopy(cl_entity_ph(this), src.ph)
     } else if (this.ph !== null) {
       Q_clearnumbers(this.ph, 0)
     }
@@ -10300,7 +10378,20 @@
     this.angles[0] = src.angles[0]
     this.angles[1] = src.angles[1]
     this.angles[2] = src.angles[2]
-    Q_copyarray(this.attachment, src.attachment)
+    // JS: the 4 attachments one element at a time, as the vectors: the same
+    // copy as Q_copyarray, without its loops and its looks at the elements
+    this.attachment[0][0] = src.attachment[0][0]
+    this.attachment[0][1] = src.attachment[0][1]
+    this.attachment[0][2] = src.attachment[0][2]
+    this.attachment[1][0] = src.attachment[1][0]
+    this.attachment[1][1] = src.attachment[1][1]
+    this.attachment[1][2] = src.attachment[1][2]
+    this.attachment[2][0] = src.attachment[2][0]
+    this.attachment[2][1] = src.attachment[2][1]
+    this.attachment[2][2] = src.attachment[2][2]
+    this.attachment[3][0] = src.attachment[3][0]
+    this.attachment[3][1] = src.attachment[3][1]
+    this.attachment[3][2] = src.attachment[3][2]
     this.trivial_accept = src.trivial_accept
     this.model = src.model
     this.efrag = src.efrag
@@ -10330,7 +10421,20 @@
     this.angles[0] = 0
     this.angles[1] = 0
     this.angles[2] = 0
-    Q_cleararray(this.attachment, 0)
+    // JS: the 4 attachments one element at a time, as the vectors: the same
+    // as Q_cleararray, without its loops and its looks at the elements
+    this.attachment[0][0] = 0
+    this.attachment[0][1] = 0
+    this.attachment[0][2] = 0
+    this.attachment[1][0] = 0
+    this.attachment[1][1] = 0
+    this.attachment[1][2] = 0
+    this.attachment[2][0] = 0
+    this.attachment[2][1] = 0
+    this.attachment[2][2] = 0
+    this.attachment[3][0] = 0
+    this.attachment[3][1] = 0
+    this.attachment[3][2] = 0
     this.trivial_accept = 0
     this.model = null
     this.efrag = null
@@ -10347,6 +10451,17 @@
       ent.ph = Q_array(HISTORY_MAX * POSITION_HISTORY_SIZE, 0)
     }
     return ent.ph
+  }
+
+  // JS only: the history src copied into the history dst (the copy of
+  // Q_copynumbers: a history holds only numbers). A loop of its own, which
+  // gets only histories: about 450 numbers for each player drawn.
+  function cl_entity_phcopy(dst, src) {
+    var n = dst.length < src.length ? dst.length : src.length
+    var i
+    for (i = 0; i < n; i++) {
+      dst[i] = src[i]
+    }
   }
 
   // JS only: sample i of the history ph, into the position_history_t out.
@@ -11870,8 +11985,16 @@
     this.animtime = src.animtime
     this.framerate = src.framerate
     this.body = src.body
-    Q_copynumbers(this.controller, src.controller)
-    Q_copynumbers(this.blending, src.blending)
+    // JS: the 4 controllers and the 4 blends one element at a time, as the
+    // vectors: the same copy as Q_copynumbers, without its loop
+    this.controller[0] = src.controller[0]
+    this.controller[1] = src.controller[1]
+    this.controller[2] = src.controller[2]
+    this.controller[3] = src.controller[3]
+    this.blending[0] = src.blending[0]
+    this.blending[1] = src.blending[1]
+    this.blending[2] = src.blending[2]
+    this.blending[3] = src.blending[3]
     this.velocity[0] = src.velocity[0]
     this.velocity[1] = src.velocity[1]
     this.velocity[2] = src.velocity[2]
@@ -11959,8 +12082,16 @@
     this.animtime = 0
     this.framerate = 0
     this.body = 0
-    Q_clearnumbers(this.controller, 0)
-    Q_clearnumbers(this.blending, 0)
+    // JS: the 4 controllers and the 4 blends one element at a time, as the
+    // vectors: the same as Q_clearnumbers, without its loop
+    this.controller[0] = 0
+    this.controller[1] = 0
+    this.controller[2] = 0
+    this.controller[3] = 0
+    this.blending[0] = 0
+    this.blending[1] = 0
+    this.blending[2] = 0
+    this.blending[3] = 0
     this.velocity[0] = 0
     this.velocity[1] = 0
     this.velocity[2] = 0
@@ -12822,8 +12953,14 @@
     this.buttons = src.buttons
     this.impulse = src.impulse
     this.weaponselect = src.weaponselect
-    Q_copyarray(this.pad3, src.pad3)
-    Q_copyarray(this.reserved, src.reserved)
+    // JS: the small arrays one element at a time: the same copy as
+    // Q_copyarray, without its loop and its look at the first element
+    this.pad3[0] = src.pad3[0]
+    this.pad3[1] = src.pad3[1]
+    this.reserved[0] = src.reserved[0]
+    this.reserved[1] = src.reserved[1]
+    this.reserved[2] = src.reserved[2]
+    this.reserved[3] = src.reserved[3]
   }
   usercmd_t.prototype.clear = function () {
     this.lerp_msec = 0
@@ -12840,8 +12977,14 @@
     this.buttons = 0
     this.impulse = 0
     this.weaponselect = 0
-    Q_cleararray(this.pad3, 0)
-    Q_cleararray(this.reserved, 0)
+    // JS: the small arrays one element at a time: the same as Q_cleararray,
+    // without its loop and its look at the first element
+    this.pad3[0] = 0
+    this.pad3[1] = 0
+    this.reserved[0] = 0
+    this.reserved[1] = 0
+    this.reserved[2] = 0
+    this.reserved[3] = 0
   }
 
   //### shared/sdk/common_r_efx.js ##############################################
@@ -33075,9 +33218,19 @@
         return false
       }
 
+      // JS: the planes, the box, and the normal and dist of each plane in
+      // locals: faster (the same products and sums, in the same order)
+      var planes = out.planes
+      var bmins0 = mins[0]
+      var bmins1 = mins[1]
+      var bmins2 = mins[2]
+      var bmaxs0 = maxs[0]
+      var bmaxs1 = maxs[1]
+      var bmaxs2 = maxs[2]
+
       var bit = 1
       for (var i = FRUSTUM_PLANES; i > 0; i--) {
-        var p = out.planes[FRUSTUM_PLANES - i]
+        var p = planes[FRUSTUM_PLANES - i]
 
         if (!FBitSet(iClipFlags, bit)) {
           bit = bit << 1
@@ -33085,68 +33238,47 @@
         }
         bit = bit << 1
 
+        var pn = p.normal
+        var pdist = p.dist
+
         switch (p.signbits) {
           case 0:
-            if (
-              p.normal[0] * maxs[0] + p.normal[1] * maxs[1] + p.normal[2] * maxs[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmaxs0 + pn[1] * bmaxs1 + pn[2] * bmaxs2 < pdist) {
               return true
             }
             break
           case 1:
-            if (
-              p.normal[0] * mins[0] + p.normal[1] * maxs[1] + p.normal[2] * maxs[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmins0 + pn[1] * bmaxs1 + pn[2] * bmaxs2 < pdist) {
               return true
             }
             break
           case 2:
-            if (
-              p.normal[0] * maxs[0] + p.normal[1] * mins[1] + p.normal[2] * maxs[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmaxs0 + pn[1] * bmins1 + pn[2] * bmaxs2 < pdist) {
               return true
             }
             break
           case 3:
-            if (
-              p.normal[0] * mins[0] + p.normal[1] * mins[1] + p.normal[2] * maxs[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmins0 + pn[1] * bmins1 + pn[2] * bmaxs2 < pdist) {
               return true
             }
             break
           case 4:
-            if (
-              p.normal[0] * maxs[0] + p.normal[1] * maxs[1] + p.normal[2] * mins[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmaxs0 + pn[1] * bmaxs1 + pn[2] * bmins2 < pdist) {
               return true
             }
             break
           case 5:
-            if (
-              p.normal[0] * mins[0] + p.normal[1] * maxs[1] + p.normal[2] * mins[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmins0 + pn[1] * bmaxs1 + pn[2] * bmins2 < pdist) {
               return true
             }
             break
           case 6:
-            if (
-              p.normal[0] * maxs[0] + p.normal[1] * mins[1] + p.normal[2] * mins[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmaxs0 + pn[1] * bmins1 + pn[2] * bmins2 < pdist) {
               return true
             }
             break
           case 7:
-            if (
-              p.normal[0] * mins[0] + p.normal[1] * mins[1] + p.normal[2] * mins[2] <
-              p.dist
-            ) {
+            if (pn[0] * bmins0 + pn[1] * bmins1 + pn[2] * bmins2 < pdist) {
               return true
             }
             break
@@ -33790,40 +33922,47 @@
         return
       }
 
+      // JS: the tests that do not change in the loop made once, and each
+      // lightstyle in a local (speed)
+      var advance = !gp_cl.paused && frametime <= 0.1
+      var lerping = cl_lightstyle_lerping.value
+
       // light animations
       // 'm' is normal light, 'a' is no light, 'z' is double bright
       for (i = 0; i < MAX_LIGHTSTYLES; i++) {
-        if (!gp_cl.paused && frametime <= 0.1) {
-          ls[i].time = ls[i].time + frametime // evaluate local time
+        var style = ls[i]
+
+        if (advance) {
+          style.time = style.time + frametime // evaluate local time
         }
 
-        if (!ls[i].length) {
+        if (!style.length) {
           g_lightstylevalue[i] = 256
           continue
-        } else if (ls[i].length === 1) {
+        } else if (style.length === 1) {
           // single length style so don't bother interpolating
-          g_lightstylevalue[i] = (ls[i].map[0] * 22) | 0
+          g_lightstylevalue[i] = (style.map[0] * 22) | 0
           continue
         }
 
-        var flight = Math.floor(ls[i].time * 10) | 0
+        var flight = Math.floor(style.time * 10) | 0
 
-        if (!ls[i].interp || !cl_lightstyle_lerping.value) {
-          g_lightstylevalue[i] = (ls[i].map[flight % ls[i].length] * 22) | 0
+        if (!style.interp || !lerping) {
+          g_lightstylevalue[i] = (style.map[flight % style.length] * 22) | 0
           continue
         }
 
-        var clight = Math.ceil(ls[i].time * 10) | 0
-        var lerpfrac = ls[i].time * 10 - flight
+        var clight = Math.ceil(style.time * 10) | 0
+        var lerpfrac = style.time * 10 - flight
         var backlerp = 1.0 - lerpfrac
 
         // interpolate animating light
         // frame just gone
-        var k = ls[i].map[flight % ls[i].length]
+        var k = style.map[flight % style.length]
         var l = k * 22.0 * backlerp
 
         // upcoming frame
-        k = ls[i].map[clight % ls[i].length]
+        k = style.map[clight % style.length]
         l = l + k * 22.0 * lerpfrac
 
         g_lightstylevalue[i] = l | 0
@@ -33835,10 +33974,15 @@
     R_MarkLights
     =============
     */
+    // JS: the local impact, made once: each call writes it before it reads it,
+    // and does not read it after it calls itself (a new Array for each call
+    // was garbage of every dynamic light, every frame)
+    var R_MarkLights_impact = [0, 0, 0]
+
     function R_MarkLights(light, bit, node, model, dlightframecount) {
       var virtual_radius = light.radius * Q_max(1.0, r_dlight_virtual_radius.value)
       var maxdist = light.radius * light.radius
-      var impact = [0, 0, 0]
+      var impact = R_MarkLights_impact
 
       // JS: the goto start loop
       for (;;) {
@@ -34648,87 +34792,69 @@
     ========================================================================
     */
     // JS: out may not be in1 or in2 (as in C)
+    // JS: the rows of in1 and the elements of in2 are read once into locals
+    // (out shares no row with them), the same products and sums: faster
     function Matrix4x4_Concat(out, in1, in2) {
-      out[0][0] =
-        in1[0][0] * in2[0][0] +
-        in1[0][1] * in2[1][0] +
-        in1[0][2] * in2[2][0] +
-        in1[0][3] * in2[3][0]
-      out[0][1] =
-        in1[0][0] * in2[0][1] +
-        in1[0][1] * in2[1][1] +
-        in1[0][2] * in2[2][1] +
-        in1[0][3] * in2[3][1]
-      out[0][2] =
-        in1[0][0] * in2[0][2] +
-        in1[0][1] * in2[1][2] +
-        in1[0][2] * in2[2][2] +
-        in1[0][3] * in2[3][2]
-      out[0][3] =
-        in1[0][0] * in2[0][3] +
-        in1[0][1] * in2[1][3] +
-        in1[0][2] * in2[2][3] +
-        in1[0][3] * in2[3][3]
-      out[1][0] =
-        in1[1][0] * in2[0][0] +
-        in1[1][1] * in2[1][0] +
-        in1[1][2] * in2[2][0] +
-        in1[1][3] * in2[3][0]
-      out[1][1] =
-        in1[1][0] * in2[0][1] +
-        in1[1][1] * in2[1][1] +
-        in1[1][2] * in2[2][1] +
-        in1[1][3] * in2[3][1]
-      out[1][2] =
-        in1[1][0] * in2[0][2] +
-        in1[1][1] * in2[1][2] +
-        in1[1][2] * in2[2][2] +
-        in1[1][3] * in2[3][2]
-      out[1][3] =
-        in1[1][0] * in2[0][3] +
-        in1[1][1] * in2[1][3] +
-        in1[1][2] * in2[2][3] +
-        in1[1][3] * in2[3][3]
-      out[2][0] =
-        in1[2][0] * in2[0][0] +
-        in1[2][1] * in2[1][0] +
-        in1[2][2] * in2[2][0] +
-        in1[2][3] * in2[3][0]
-      out[2][1] =
-        in1[2][0] * in2[0][1] +
-        in1[2][1] * in2[1][1] +
-        in1[2][2] * in2[2][1] +
-        in1[2][3] * in2[3][1]
-      out[2][2] =
-        in1[2][0] * in2[0][2] +
-        in1[2][1] * in2[1][2] +
-        in1[2][2] * in2[2][2] +
-        in1[2][3] * in2[3][2]
-      out[2][3] =
-        in1[2][0] * in2[0][3] +
-        in1[2][1] * in2[1][3] +
-        in1[2][2] * in2[2][3] +
-        in1[2][3] * in2[3][3]
-      out[3][0] =
-        in1[3][0] * in2[0][0] +
-        in1[3][1] * in2[1][0] +
-        in1[3][2] * in2[2][0] +
-        in1[3][3] * in2[3][0]
-      out[3][1] =
-        in1[3][0] * in2[0][1] +
-        in1[3][1] * in2[1][1] +
-        in1[3][2] * in2[2][1] +
-        in1[3][3] * in2[3][1]
-      out[3][2] =
-        in1[3][0] * in2[0][2] +
-        in1[3][1] * in2[1][2] +
-        in1[3][2] * in2[2][2] +
-        in1[3][3] * in2[3][2]
-      out[3][3] =
-        in1[3][0] * in2[0][3] +
-        in1[3][1] * in2[1][3] +
-        in1[3][2] * in2[2][3] +
-        in1[3][3] * in2[3][3]
+      var a = in1[0]
+      var b = in2[0]
+      var b00 = b[0]
+      var b01 = b[1]
+      var b02 = b[2]
+      var b03 = b[3]
+      b = in2[1]
+      var b10 = b[0]
+      var b11 = b[1]
+      var b12 = b[2]
+      var b13 = b[3]
+      b = in2[2]
+      var b20 = b[0]
+      var b21 = b[1]
+      var b22 = b[2]
+      var b23 = b[3]
+      b = in2[3]
+      var b30 = b[0]
+      var b31 = b[1]
+      var b32 = b[2]
+      var b33 = b[3]
+      var a0 = a[0]
+      var a1 = a[1]
+      var a2 = a[2]
+      var a3 = a[3]
+      var o = out[0]
+      o[0] = a0 * b00 + a1 * b10 + a2 * b20 + a3 * b30
+      o[1] = a0 * b01 + a1 * b11 + a2 * b21 + a3 * b31
+      o[2] = a0 * b02 + a1 * b12 + a2 * b22 + a3 * b32
+      o[3] = a0 * b03 + a1 * b13 + a2 * b23 + a3 * b33
+      a = in1[1]
+      a0 = a[0]
+      a1 = a[1]
+      a2 = a[2]
+      a3 = a[3]
+      o = out[1]
+      o[0] = a0 * b00 + a1 * b10 + a2 * b20 + a3 * b30
+      o[1] = a0 * b01 + a1 * b11 + a2 * b21 + a3 * b31
+      o[2] = a0 * b02 + a1 * b12 + a2 * b22 + a3 * b32
+      o[3] = a0 * b03 + a1 * b13 + a2 * b23 + a3 * b33
+      a = in1[2]
+      a0 = a[0]
+      a1 = a[1]
+      a2 = a[2]
+      a3 = a[3]
+      o = out[2]
+      o[0] = a0 * b00 + a1 * b10 + a2 * b20 + a3 * b30
+      o[1] = a0 * b01 + a1 * b11 + a2 * b21 + a3 * b31
+      o[2] = a0 * b02 + a1 * b12 + a2 * b22 + a3 * b32
+      o[3] = a0 * b03 + a1 * b13 + a2 * b23 + a3 * b33
+      a = in1[3]
+      a0 = a[0]
+      a1 = a[1]
+      a2 = a[2]
+      a3 = a[3]
+      o = out[3]
+      o[0] = a0 * b00 + a1 * b10 + a2 * b20 + a3 * b30
+      o[1] = a0 * b01 + a1 * b11 + a2 * b21 + a3 * b31
+      o[2] = a0 * b02 + a1 * b12 + a2 * b22 + a3 * b32
+      o[3] = a0 * b03 + a1 * b13 + a2 * b23 + a3 * b33
     }
 
     /*
@@ -34798,23 +34924,28 @@
       out[1][2] = 1.0
     }
 
+    // JS: the rows of input read once into locals: faster
     function Matrix4x4_ToArrayFloatGL(input, out) {
-      out[0] = input[0][0]
-      out[1] = input[1][0]
-      out[2] = input[2][0]
-      out[3] = input[3][0]
-      out[4] = input[0][1]
-      out[5] = input[1][1]
-      out[6] = input[2][1]
-      out[7] = input[3][1]
-      out[8] = input[0][2]
-      out[9] = input[1][2]
-      out[10] = input[2][2]
-      out[11] = input[3][2]
-      out[12] = input[0][3]
-      out[13] = input[1][3]
-      out[14] = input[2][3]
-      out[15] = input[3][3]
+      var r0 = input[0]
+      var r1 = input[1]
+      var r2 = input[2]
+      var r3 = input[3]
+      out[0] = r0[0]
+      out[1] = r1[0]
+      out[2] = r2[0]
+      out[3] = r3[0]
+      out[4] = r0[1]
+      out[5] = r1[1]
+      out[6] = r2[1]
+      out[7] = r3[1]
+      out[8] = r0[2]
+      out[9] = r1[2]
+      out[10] = r2[2]
+      out[11] = r3[2]
+      out[12] = r0[3]
+      out[13] = r1[3]
+      out[14] = r2[3]
+      out[15] = r3[3]
     }
 
     function Matrix4x4_CreateTranslate(out, x, y, z) {
@@ -37365,6 +37496,17 @@
     // JS: intptr_t; the qboolean results are given as 1 or 0, and
     // PARM_GET_STUDIO_HDR gives the studiohdr_t object (or null)
     function GL_RefGetParm(parm, arg) {
+      // JS: PARM_TEX_FILTERING (asked for each sprite of the HUD), the last but
+      // one case of the switch, is tested before it: no other case has its
+      // value, so the same result, without comparing the others first
+      if (parm === PARM_TEX_FILTERING) {
+        if (arg < 0) {
+          return gl_texture_nearest.value === 0.0 ? 1 : 0
+        }
+
+        return GL_TextureFilteringEnabled(R_GetTexture(arg)) ? 1 : 0
+      }
+
       switch (parm) {
         case PARM_TEX_WIDTH:
           return R_GetTexture(arg).width
@@ -37415,12 +37557,6 @@
           return glConfig.wrapper
         case PARM_STENCIL_ACTIVE:
           return glState.stencilEnabled ? 1 : 0
-        case PARM_TEX_FILTERING:
-          if (arg < 0) {
-            return gl_texture_nearest.value === 0.0 ? 1 : 0
-          }
-
-          return GL_TextureFilteringEnabled(R_GetTexture(arg)) ? 1 : 0
         case PARM_GET_STUDIO_HDR:
           return R_StudioGetHeader()
         default:
@@ -39629,6 +39765,21 @@
     // pointer (&target->fbo) are one element arrays.
 
     function GL_FreeRenderTarget(target) {
+      // JS: an empty target (always, as said above: GL_CheckRenderTargets frees
+      // the three at each frame) is left as it is: nothing to delete, and
+      // clear() would write the same zeros
+      if (
+        target.fbo === 0 &&
+        target.color === 0 &&
+        target.depth === 0 &&
+        target.texnum === 0 &&
+        target.width === 0 &&
+        target.height === 0 &&
+        target.samples === 0
+      ) {
+        return
+      }
+
       if (target.fbo) {
         pglDeleteFramebuffers(1, [target.fbo])
       }
@@ -39854,9 +40005,14 @@
     to match r_scene_scale and MSAA settings, binds the screen target
     ================
     */
+    // JS: the one element arrays of GL_CheckRenderTargets, made once
+    // (GL_GetWindowSize writes both before they are read)
+    var GL_CheckRenderTargets_w = [0]
+    var GL_CheckRenderTargets_h = [0]
+
     function GL_CheckRenderTargets() {
-      var w = [0]
-      var h = [0]
+      var w = GL_CheckRenderTargets_w
+      var h = GL_CheckRenderTargets_h
       var scale = bound(0.1, r_scene_scale.value, 8.0)
       var wanted = scale !== 1.0
 
@@ -41081,6 +41237,8 @@
     function GL_ApplyFilter(source, width, height) {
       var input = 0 // JS: the byte *in pointer, an offset in source
       var out = source
+      var x = 0 // JS only: i % width
+      var y = 0 // JS only: (i / width) | 0
 
       if (
         FBitSet(gp_host.features, ENGINE_QUAKE_COMPATIBLE) ||
@@ -41096,17 +41254,16 @@
           source[input + 2] === 0 &&
           source[input + 3] === 0
         ) {
-          GL_BoxFilter3x3(
-            source,
-            input,
-            source,
-            width,
-            height,
-            i % width,
-            (i / width) | 0
-          )
+          GL_BoxFilter3x3(source, input, source, width, height, x, y)
         }
         input = input + 4
+        // JS: the column and the row of the next pixel, counted: no division
+        // for each pixel (the sprites of each map load)
+        x = x + 1
+        if (x === width) {
+          x = 0
+          y = y + 1
+        }
       }
 
       return out
@@ -45799,32 +45956,45 @@
     Sorting translucent entities by rendermode then by distance
     ===============
     */
+    // JS only: the squared distance of R_TransEntityCompare, with the vectors
+    // org and vecLen in locals (the same sums and products, no Arrays made at
+    // each comparison): org = average of mins and maxs, org = origin + org,
+    // vecLen = vieworigin - org, then DotProduct( vecLen, vecLen )
+    function R_TransEntityDistance(ent) {
+      var mins = ent.model.mins
+      var maxs = ent.model.maxs
+      var origin = ent.origin
+      var vieworigin = RI.rvp.vieworigin
+      var org0 = (mins[0] + maxs[0]) * 0.5
+      var org1 = (mins[1] + maxs[1]) * 0.5
+      var org2 = (mins[2] + maxs[2]) * 0.5
+      org0 = origin[0] + org0
+      org1 = origin[1] + org1
+      org2 = origin[2] + org2
+      var len0 = vieworigin[0] - org0
+      var len1 = vieworigin[1] - org1
+      var len2 = vieworigin[2] - org2
+      return len0 * len0 + len1 * len1 + len2 * len2
+    }
+
     // JS: called by Array.prototype.sort with the entities themselves (C's qsort
     // gives pointers to the array elements).
     function R_TransEntityCompare(ent1, ent2) {
       var rendermode1 = R_GetEntityRenderMode(ent1)
       var rendermode2 = R_GetEntityRenderMode(ent2)
 
-      var vecLen = [0, 0, 0]
-      var org = [0, 0, 0]
       var dist1
       var dist2
 
       // sort by distance
       if (ent1.model.type !== mod_brush || rendermode1 !== kRenderTransAlpha) {
-        VectorAverage(ent1.model.mins, ent1.model.maxs, org)
-        VectorAdd(ent1.origin, org, org)
-        VectorSubtract(RI.rvp.vieworigin, org, vecLen)
-        dist1 = DotProduct(vecLen, vecLen)
+        dist1 = R_TransEntityDistance(ent1)
       } else {
         dist1 = 1000000000
       }
 
       if (ent2.model.type !== mod_brush || rendermode2 !== kRenderTransAlpha) {
-        VectorAverage(ent2.model.mins, ent2.model.maxs, org)
-        VectorAdd(ent2.origin, org, org)
-        VectorSubtract(RI.rvp.vieworigin, org, vecLen)
-        dist2 = DotProduct(vecLen, vecLen)
+        dist2 = R_TransEntityDistance(ent2)
       } else {
         dist2 = 1000000000
       }
@@ -46320,21 +46490,28 @@
 
     // JS only: the qsort of R_SetupFrame, on the first num_trans_entities
     // elements of the array.
+    // JS: the Array that is sorted is made once (the same elements in the same
+    // order, sorted the same way), not at each frame; emptied (null) after the
+    // copy back, so it keeps no entity alive
+    var R_SortTransEntities_sorted = []
+
     function R_SortTransEntities() {
       var list = tr.draw_list.trans_entities
       var count = tr.draw_list.num_trans_entities
-      var sorted = []
+      var sorted = R_SortTransEntities_sorted
       var i
 
       if (count < 2) {
         return
       }
       for (i = 0; i < count; i++) {
-        sorted.push(list[i])
+        sorted[i] = list[i]
       }
+      sorted.length = count
       sorted.sort(R_TransEntityCompare)
       for (i = 0; i < count; i++) {
         list[i] = sorted[i]
+        sorted[i] = null
       }
     }
 
@@ -46343,6 +46520,11 @@
     R_SetupGL
     =============
     */
+    // JS: the one element arrays of R_SetupGL, made once (GL_GetSceneTargetSize
+    // writes both before they are read)
+    var R_SetupGL_scene_width = [0]
+    var R_SetupGL_scene_height = [0]
+
     function R_SetupGL(set_gl_state) {
       R_SetupModelviewMatrix(RI.worldviewMatrix)
       R_SetupProjectionMatrix(RI.projectionMatrix)
@@ -46358,8 +46540,8 @@
       }
 
       if (!FBitSet(RI.rvp.flags, RF_DRAW_CUBEMAP)) {
-        var scene_width = [0]
-        var scene_height = [0]
+        var scene_width = R_SetupGL_scene_width
+        var scene_height = R_SetupGL_scene_height
         var vp = RI.rvp.viewport
 
         GL_BindSceneTarget()
@@ -47049,9 +47231,16 @@
     */
     function CL_FxBlend(e) {
       var blend = 0
+      var state = e.curstate
+
+      // JS: kRenderFxNone, the most common, is no case of the switch below: its
+      // default, before the other cases are compared (the same result: faster)
+      if (state.renderfx === kRenderFxNone) {
+        return bound(0, state.renderamt, 255)
+      }
+
       var offset = (e.index | 0) * 363.0 // Use ent index to de-sync these fx
       var time = gp_cl.time
-      var state = e.curstate
 
       switch (state.renderfx) {
         case kRenderFxPulseSlowWide:
@@ -47364,6 +47553,23 @@
     update tracer color, position, free expired and draw it
     ================
     */
+    // JS: the local vectors of CL_DrawTracers, made once (the function does not
+    // call itself, and each of them is written before it is read)
+    var CL_DrawTracers_start = [0, 0, 0]
+    var CL_DrawTracers_end = [0, 0, 0]
+    var CL_DrawTracers_delta = [0, 0, 0]
+    var CL_DrawTracers_verts = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var CL_DrawTracers_tmp2 = [0, 0, 0]
+    var CL_DrawTracers_tmp = [0, 0, 0]
+    var CL_DrawTracers_normal = [0, 0, 0]
+    var CL_DrawTracers_screen = [0, 0, 0]
+    var CL_DrawTracers_screenLast = [0, 0, 0]
+
     function CL_DrawTracers(frametime, cl_active_tracers) {
       // update tracer color if this is changed
       if (
@@ -47404,20 +47610,15 @@
 
       pglBegin(GL_QUADS)
 
-      var start = [0, 0, 0]
-      var end = [0, 0, 0]
-      var delta = [0, 0, 0]
-      var verts = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
-      var tmp2 = [0, 0, 0]
-      var tmp = [0, 0, 0]
-      var normal = [0, 0, 0]
-      var screen = [0, 0, 0]
-      var screenLast = [0, 0, 0]
+      var start = CL_DrawTracers_start
+      var end = CL_DrawTracers_end
+      var delta = CL_DrawTracers_delta
+      var verts = CL_DrawTracers_verts
+      var tmp2 = CL_DrawTracers_tmp2
+      var tmp = CL_DrawTracers_tmp
+      var normal = CL_DrawTracers_normal
+      var screen = CL_DrawTracers_screen
+      var screenLast = CL_DrawTracers_screenLast
 
       for (var p = cl_active_tracers; p; p = p.next) {
         var atten = p.die - gp_cl.time
@@ -48180,8 +48381,9 @@
     function R_TextureAnimation(s) {
       var base = s.texinfo.texture
       var reletive
+      var e = RI.currententity // JS: in a local: faster
 
-      if (RI.currententity && RI.currententity.curstate.frame) {
+      if (e && e.curstate.frame) {
         if (base.alternate_anims) {
           base = base.alternate_anims
         }
@@ -48919,10 +49121,17 @@
     }
 
     // JS only: LM_AllocBlock into the dlight_s/dlight_t fields of a surface
-    // (C passes their addresses); the fields change as C's do.
+    // (C passes their addresses); the fields change as C's do. The two one
+    // element arrays are made once (LM_AllocBlock only uses them during the
+    // call): no new arrays for each dynamic lightmap.
+    var R_AllocDlightBlock_x = [0]
+    var R_AllocDlightBlock_y = [0]
+
     function R_AllocDlightBlock(info, smax, tmax) {
-      var x = [info.dlight_s]
-      var y = [info.dlight_t]
+      var x = R_AllocDlightBlock_x
+      var y = R_AllocDlightBlock_y
+      x[0] = info.dlight_s
+      y[0] = info.dlight_t
       var ok = LM_AllocBlock(smax, tmax, x, y)
       info.dlight_s = x[0]
       info.dlight_t = y[0]
@@ -49387,15 +49596,21 @@
 
       R_DrawVBO(!r_fullbright.value && !!tr.worldmodel.lightdata, true)
 
-      for (var i = 0; i < tr.worldmodel.numtextures; i++) {
-        var t = tr.worldmodel.textures[i]
+      // JS: the textures of the world, their count and the sky texture in
+      // locals (nothing in the loop changes them): faster
+      var worldtextures = tr.worldmodel.textures
+      var numtextures = tr.worldmodel.numtextures
+      var skytexturenum = tr.skytexturenum
+
+      for (var i = 0; i < numtextures; i++) {
+        var t = worldtextures[i]
         if (!t) {
           continue
         }
 
         s = t.texturechain
 
-        if (!s || i === tr.skytexturenum) {
+        if (!s || i === skytexturenum) {
           continue
         }
 
@@ -50062,9 +50277,14 @@
     R_RecursiveWorldNode
     ================
     */
+    // JS: the &pleaf->efrags of R_RecursiveWorldNode, made once (R_StoreEfrags
+    // only reads it, at once): no new array for each leaf with efrags
+    var R_RecursiveWorldNode_efrags = [null]
+
     function R_RecursiveWorldNode(node, clipflags) {
       var i
       var world = tr.worldmodel
+      var visframecount = tr.visframecount // JS: in a local: faster
 
       // JS: the "goto loc0" of C (the back side) is this loop
       for (;;) {
@@ -50072,19 +50292,19 @@
           return // hit a solid leaf
         }
 
-        if (node.visframe !== tr.visframecount) {
+        if (node.visframe !== visframecount) {
           return
         }
 
         if (clipflags && !r_nocull.value) {
-          for (i = 0; i < 6; i++) {
-            var p = RI.frustum.planes[i]
+          var planes = RI.frustum.planes // JS: in a local: faster
 
+          for (i = 0; i < 6; i++) {
             if (!FBitSet(clipflags, BIT(i))) {
               continue
             }
 
-            var clipped = R_NodeBoxOnPlaneSide(node, p)
+            var clipped = R_NodeBoxOnPlaneSide(node, planes[i])
             if (clipped === 2) {
               return
             }
@@ -50099,14 +50319,18 @@
           var pleaf = node
           var marks = world.marksurfaces
           var mark = pleaf.firstmarksurface // JS: an index into marks
+          var nummarks = pleaf.nummarksurfaces // JS: in locals: faster
+          var framecount = tr.framecount
 
-          for (i = 0; i < pleaf.nummarksurfaces; i++) {
-            marks[mark + i].visframe = tr.framecount
+          for (i = 0; i < nummarks; i++) {
+            marks[mark + i].visframe = framecount
           }
 
           // deal with model fragments in this leaf
           if (pleaf.efrags) {
-            gEngfuncs.R_StoreEfrags([pleaf.efrags], tr.realframecount)
+            R_RecursiveWorldNode_efrags[0] = pleaf.efrags
+            gEngfuncs.R_StoreEfrags(R_RecursiveWorldNode_efrags, tr.realframecount)
+            R_RecursiveWorldNode_efrags[0] = null
           }
 
           r_stats.c_world_leafs = r_stats.c_world_leafs + 1
@@ -50120,16 +50344,26 @@
         var side = dot >= 0.0 ? 0 : 1
 
         // recurse down the children, front side first
-        R_RecursiveWorldNode(node_child(node, side, world), clipflags)
+        // JS: a child that is a solid leaf or out of the PVS would return at
+        // once, with nothing done: it is tested here, without the call (faster)
+        var frontchild = node_child(node, side, world)
+        if (
+          frontchild.contents !== CONTENTS_SOLID &&
+          frontchild.visframe === visframecount
+        ) {
+          R_RecursiveWorldNode(frontchild, clipflags)
+        }
 
         var firstsurface = node_firstsurface(node, world)
         var numsurfaces = node_numsurfaces(node, world)
+        var surfaces = world.surfaces // JS: in locals: faster
+        var frustum = RI.frustum
 
         // draw stuff
         for (i = firstsurface; i < firstsurface + numsurfaces; i++) {
-          var surf = world.surfaces[i]
+          var surf = surfaces[i]
 
-          if (R_CullSurface(surf, RI.frustum, clipflags)) {
+          if (R_CullSurface(surf, frustum, clipflags)) {
             continue
           }
 
@@ -50853,9 +51087,14 @@
     Cull sprite model by bbox
     ================
     */
+    // JS: the local vectors sprite_mins and sprite_maxs, made once (the
+    // function does not call itself, and both are written before they are read)
+    var R_CullSpriteModel_sprite_mins = [0, 0, 0]
+    var R_CullSpriteModel_sprite_maxs = [0, 0, 0]
+
     function R_CullSpriteModel(e, origin) {
-      var sprite_mins = [0, 0, 0]
-      var sprite_maxs = [0, 0, 0]
+      var sprite_mins = R_CullSpriteModel_sprite_mins
+      var sprite_maxs = R_CullSpriteModel_sprite_maxs
       var scale = 1.0
 
       if (!e.model.cache.data) {
@@ -50965,8 +51204,12 @@
     ================
     */
     // JS: pscale (float *) is a one element array
+    // JS: the local vector glowDist, made once (the function does not call
+    // itself, and it is written before it is read)
+    var R_SpriteGlowBlend_glowDist = [0, 0, 0]
+
     function R_SpriteGlowBlend(origin, rendermode, renderfx, pscale) {
-      var glowDist = [0, 0, 0]
+      var glowDist = R_SpriteGlowBlend_glowDist
       VectorSubtract(origin, RI.rvp.vieworigin, glowDist)
       var dist = VectorLength(glowDist)
 
@@ -51010,10 +51253,14 @@
     ================
     */
     // JS: pscale (float *) is a one element array
+    // JS: the local vector v, made once (the function does not call itself,
+    // and TriWorldToScreen writes it before it is read)
+    var R_SpriteOccluded_v = [0, 0, 0]
+
     function R_SpriteOccluded(e, origin, pscale) {
       if (e.curstate.rendermode === kRenderGlow) {
         var blend
-        var v = [0, 0, 0]
+        var v = R_SpriteOccluded_v
 
         TriWorldToScreen(origin, v)
 
@@ -53419,8 +53666,21 @@
       // JS: lv is the index of the vector g_studio.lightvalues[ptricmds[1]] in
       // g_studio.lightvaluesbuf, and of the normal in pstudionorms
       var lv = ptricmds[p + 1]
+      var lightvalues
 
       color[cofs + 3] = tr.blend * 255
+
+      // JS: without local lights R_LightLambert only stores the light value of
+      // the vertex scaled by 255 (its VectorScale): the same stores here,
+      // without the call and the vector of lightpos it would not read (speed)
+      if (!g_studio.numlocallights) {
+        lightvalues = g_studio.lightvaluesbuf
+        color[cofs] = lightvalues[3 * lv] * 255.0
+        color[cofs + 1] = lightvalues[3 * lv + 1] * 255.0
+        color[cofs + 2] = lightvalues[3 * lv + 2] * 255.0
+        return
+      }
+
       R_LightLambert(
         g_studio.lightpos[ptricmds[p]],
         pstudionorms,
@@ -53782,7 +54042,28 @@
     generic path
     ===============
     */
+    // JS: the arrays of g_studio and its counts numverts and numelems are kept
+    // in locals for the whole mesh (written back at its end), and
+    // R_StudioBuildIndices is written out on them, with the same numbers in the
+    // same places (speed: V8 read them all again from g_studio after the call
+    // of R_StudioSetColorArray for each vertex). Nothing that the loop calls
+    // reads those arrays or counts.
+    // JS: without local lights, R_StudioSetColorArray stores the alpha
+    // tr.blend * 255 and R_LightLambert the lightvalue of the normal times
+    // 255.0: here the same stores, in the same order, without the two calls
+    // (speed: they were the most time of the studio renderer). Neither the
+    // alpha nor the count of local lights changes while a mesh is built.
     function R_StudioBuildArrayNormalMesh(ptricmds, pstudionorms, s, t) {
+      var elems = g_studio.arrayelems
+      var colors = g_studio.arraycolor
+      var coords = g_studio.arraycoord
+      var verts = g_studio.arrayverts
+      var vertsbuf = g_studio.vertsbuf
+      var lightvaluesbuf = g_studio.lightvaluesbuf
+      var nolocallights = !g_studio.numlocallights
+      var alpha = tr.blend * 255
+      var nv = g_studio.numverts
+      var ne = g_studio.numelems
       var p = 0
       var i
 
@@ -53797,26 +54078,64 @@
         }
 
         for (; i > 0; i--) {
-          // JS: cl is the index of the color of the vertex in arraycolor
-          var nv = g_studio.numverts
-          var cl = nv * 4
+          // build in indices (R_StudioBuildIndices)
+          // JS: C's vertexState++ < 3 compares the old value and increments
+          var oldState = vertexState
+          vertexState = vertexState + 1
 
-          vertexState = R_StudioBuildIndices(tri_strip, vertexState)
+          if (oldState < 3) {
+            elems[ne] = nv
+            ne = ne + 1
+          } else if (tri_strip) {
+            // flip triangles between clockwise and counter clockwise
+            if (vertexState & 1) {
+              // draw triangle [n-2 n-1 n]
+              elems[ne] = nv - 2
+              elems[ne + 1] = nv - 1
+              elems[ne + 2] = nv
+            } else {
+              // draw triangle [n-1 n-2 n]
+              elems[ne] = nv - 1
+              elems[ne + 1] = nv - 2
+              elems[ne + 2] = nv
+            }
+            ne = ne + 3
+          } else {
+            // draw triangle fan [0 n-1 n]
+            elems[ne] = nv - (vertexState - 1)
+            elems[ne + 1] = nv - 1
+            elems[ne + 2] = nv
+            ne = ne + 3
+          }
 
-          R_StudioSetColorArray(ptricmds, p, pstudionorms, g_studio.arraycolor, cl)
+          // JS: nv * 4 is the index of the color of the vertex in arraycolor
+          if (nolocallights) {
+            // JS: lv is the index of g_studio.lightvalues[ptricmds[1]] in
+            // g_studio.lightvaluesbuf
+            var lv = 3 * ptricmds[p + 1]
+            colors[nv * 4 + 3] = alpha
+            colors[nv * 4] = lightvaluesbuf[lv] * 255.0
+            colors[nv * 4 + 1] = lightvaluesbuf[lv + 1] * 255.0
+            colors[nv * 4 + 2] = lightvaluesbuf[lv + 2] * 255.0
+          } else {
+            R_StudioSetColorArray(ptricmds, p, pstudionorms, colors, nv * 4)
+          }
 
-          g_studio.arraycoord[nv * 2] = ptricmds[p + 2] * s
-          g_studio.arraycoord[nv * 2 + 1] = ptricmds[p + 3] * t
+          coords[nv * 2] = ptricmds[p + 2] * s
+          coords[nv * 2 + 1] = ptricmds[p + 3] * t
 
           // JS: v is the index of g_studio.verts[ptricmds[0]] in g_studio.vertsbuf
           var v = 3 * ptricmds[p]
-          g_studio.arrayverts[nv * 3] = g_studio.vertsbuf[v]
-          g_studio.arrayverts[nv * 3 + 1] = g_studio.vertsbuf[v + 1]
-          g_studio.arrayverts[nv * 3 + 2] = g_studio.vertsbuf[v + 2]
-          g_studio.numverts = nv + 1
+          verts[nv * 3] = vertsbuf[v]
+          verts[nv * 3 + 1] = vertsbuf[v + 1]
+          verts[nv * 3 + 2] = vertsbuf[v + 2]
+          nv = nv + 1
           p = p + 4
         }
       }
+
+      g_studio.numverts = nv
+      g_studio.numelems = ne
     }
 
     /*
@@ -54065,8 +54384,12 @@
       R_WebGlowSaveHitboxes() // JS: see there
 
       // JS: the vectors of the vertices and normals of this submodel, made when
-      // its model loaded (R_StudioModelAllocVerts): here only checked
-      R_StudioAllocVerts(Q_max(m_pSubModel.numverts, m_pSubModel.numnorms))
+      // its model loaded (R_StudioModelAllocVerts): here only checked, and
+      // R_StudioAllocVerts called only when it has something to make (speed)
+      var allocCount = Q_max(m_pSubModel.numverts, m_pSubModel.numnorms)
+      if (allocCount > g_studio.verts.length) {
+        R_StudioAllocVerts(allocCount)
+      }
 
       g_studio.numverts = g_studio.numelems = 0
 
@@ -54126,13 +54449,17 @@
         }
       } else {
         // JS: R_StudioVertexTransform is Matrix3x4_VectorTransform, into the
-        // flat g_studio.vertsbuf (speed)
+        // flat g_studio.vertsbuf (speed); the arrays of g_studio, which the
+        // loop does not change, are kept in locals (speed)
+        var bonestransform = g_studio.bonestransform
+        var vertsbuf = g_studio.vertsbuf
+
         for (i = 0; i < numverts; i++) {
           R_StudioVertexTransform(
-            g_studio.bonestransform[pvertbone[i]],
+            bonestransform[pvertbone[i]],
             pstudioverts,
             i,
-            g_studio.vertsbuf
+            vertsbuf
           )
         }
 
@@ -54147,8 +54474,11 @@
         } else {
           // JS: without local lights R_LightStrength only sets the lightage of
           // the bone: the same without the calls and the copies (speed)
+          var lightage = g_studio.lightage
+          var framecount = g_studio.framecount
+
           for (i = 0; i < numverts; i++) {
-            g_studio.lightage[pvertbone[i]] = g_studio.framecount
+            lightage[pvertbone[i]] = framecount
           }
         }
       }
@@ -54166,6 +54496,14 @@
       var k = 0
       var lv_tmp = R_StudioDrawPoints_lv
       var normal = g_studio_norm
+      // JS: what the loops over the normals read for each normal and do not
+      // change (the count of the mesh, the flags, the arrays of g_studio) is
+      // kept in locals (speed: V8 read them again after each call)
+      var hasBoneWeights = FBitSet(m_pStudioHeader.flags, STUDIO_HAS_BONEWEIGHTS)
+      var lightcolor = g_studio.lightcolor
+      var lightvaluesbuf = g_studio.lightvaluesbuf
+      var meshnorms
+      var isChrome
       for (j = 0; j < m_pSubModel.nummesh; j++) {
         g_nFaceFlags =
           ptexture[pskinref[skinofs + pmesh[j].skinref]].flags | g_nForceFaceFlags
@@ -54178,9 +54516,12 @@
           need_sort = true
         }
 
+        meshnorms = pmesh[j].numnorms
+        isChrome = FBitSet(g_nFaceFlags, STUDIO_NF_CHROME)
+
         if (RI.currententity.curstate.rendermode === kRenderTransAdd) {
-          for (i = 0; i < pmesh[j].numnorms; i++) {
-            if (FBitSet(g_nFaceFlags, STUDIO_NF_CHROME)) {
+          for (i = 0; i < meshnorms; i++) {
+            if (isChrome) {
               R_StudioSetupChrome(
                 g_studio.chrome[k],
                 pnormbone[k],
@@ -54191,26 +54532,21 @@
             k = k + 1
           }
         } else {
-          for (i = 0; i < pmesh[j].numnorms; i++) {
+          for (i = 0; i < meshnorms; i++) {
             R_StudioVec3(pstudionorms, k, normal)
 
-            if (FBitSet(m_pStudioHeader.flags, STUDIO_HAS_BONEWEIGHTS)) {
+            if (hasBoneWeights) {
               R_StudioLighting(lv_tmp, -1, g_nFaceFlags, g_studio.norms[k])
             } else {
               R_StudioLighting(lv_tmp, pnormbone[k], g_nFaceFlags, normal)
             }
 
-            if (FBitSet(g_nFaceFlags, STUDIO_NF_CHROME)) {
+            if (isChrome) {
               R_StudioSetupChrome(g_studio.chrome[k], pnormbone[k], normal)
             }
             // JS: R_StudioVectorScale is VectorScale, into the flat
             // g_studio.lightvaluesbuf (speed)
-            R_StudioVectorScale(
-              g_studio.lightcolor,
-              lv_tmp[0],
-              g_studio.lightvaluesbuf,
-              k
-            )
+            R_StudioVectorScale(lightcolor, lv_tmp[0], lightvaluesbuf, k)
             k = k + 1
           }
         }
@@ -54412,7 +54748,11 @@
       var e = RI.currententity
       var rec
       var pbbox
+      var bbmin
+      var bbmax
       var bone
+      var row
+      var m
       var b
       var n
       var c
@@ -54470,23 +54810,28 @@
         }
 
         bone = g_studio.bonestransform[pbbox.bone]
+        bbmin = pbbox.bbmin
+        bbmax = pbbox.bbmax
         n = rec.numboxes * 12
         rec.boxes[rec.numboxes] = pbbox
         rec.numboxes = rec.numboxes + 1
 
         for (j = 0; j < 3; j++) {
           // the center of the hitbox in the world, and its half size along
-          // this axis of the world
-          c = bone[j][3]
+          // this axis of the world (row is the row j of the bone, m one of
+          // its numbers)
+          row = bone[j]
+          c = row[3]
           h = 0.0
 
           for (k = 0; k < 3; k++) {
-            b[n + 4 * j + k] = bone[j][k]
-            c = c + bone[j][k] * (pbbox.bbmin[k] + pbbox.bbmax[k]) * 0.5
-            h = h + Math.abs(bone[j][k]) * (pbbox.bbmax[k] - pbbox.bbmin[k]) * 0.5
+            m = row[k]
+            b[n + 4 * j + k] = m
+            c = c + m * (bbmin[k] + bbmax[k]) * 0.5
+            h = h + Math.abs(m) * (bbmax[k] - bbmin[k]) * 0.5
           }
 
-          b[n + 4 * j + 3] = bone[j][3]
+          b[n + 4 * j + 3] = row[3]
           rec.mins[j] = Q_min(rec.mins[j], c - h)
           rec.maxs[j] = Q_max(rec.maxs[j], c + h)
         }
@@ -56618,26 +56963,43 @@
     // Float32Arrays with 3 numbers per vertex (vecs[i][j] is vecs[i * 3 + j]),
     // always passed from their first vertex.
     var DrawSkyPolygon_dir = [0, 0, 0]
+    // JS: the locals v, s and t of DrawSkyPolygon, made once (it does not call
+    // itself, and R_SkyboxAxisFromDir and R_SkyboxProject do not keep them)
+    var DrawSkyPolygon_v = [0, 0, 0]
+    var DrawSkyPolygon_s = [0]
+    var DrawSkyPolygon_t = [0]
 
     function DrawSkyPolygon(nump, vecs) {
       // decide which face it maps to
-      var v = [0, 0, 0]
+      var v = DrawSkyPolygon_v
       var i
-      VectorClear(v)
+      // JS: VectorClear( v ) and the sums in locals, stored in v at the end:
+      // faster (the same sums, in the same order)
+      var v0 = 0
+      var v1 = 0
+      var v2 = 0
 
       // JS: vp walks vecs, 3 numbers per vertex
       for (i = 0; i < nump; i++) {
-        v[0] = vecs[i * 3] + v[0]
-        v[1] = vecs[i * 3 + 1] + v[1]
-        v[2] = vecs[i * 3 + 2] + v[2]
+        v0 = vecs[i * 3] + v0
+        v1 = vecs[i * 3 + 1] + v1
+        v2 = vecs[i * 3 + 2] + v2
       }
+      v[0] = v0
+      v[1] = v1
+      v[2] = v2
 
       var axis = R_SkyboxAxisFromDir(v)
 
       // project new texture coords
       var dir = DrawSkyPolygon_dir
-      var s = [0]
-      var t = [0]
+      var s = DrawSkyPolygon_s
+      var t = DrawSkyPolygon_t
+      // JS: the arrays of the bounds in locals: faster
+      var skymins0 = RI.skyMins[0]
+      var skymins1 = RI.skyMins[1]
+      var skymaxs0 = RI.skyMaxs[0]
+      var skymaxs1 = RI.skyMaxs[1]
       for (i = 0; i < nump; i++) {
         // JS: a copy of the vertex that vecs points to
         dir[0] = vecs[i * 3]
@@ -56648,17 +57010,20 @@
           continue
         }
 
-        if (s[0] < RI.skyMins[0][axis]) {
-          RI.skyMins[0][axis] = s[0]
+        var sval = s[0]
+        var tval = t[0]
+
+        if (sval < skymins0[axis]) {
+          skymins0[axis] = sval
         }
-        if (t[0] < RI.skyMins[1][axis]) {
-          RI.skyMins[1][axis] = t[0]
+        if (tval < skymins1[axis]) {
+          skymins1[axis] = tval
         }
-        if (s[0] > RI.skyMaxs[0][axis]) {
-          RI.skyMaxs[0][axis] = s[0]
+        if (sval > skymaxs0[axis]) {
+          skymaxs0[axis] = sval
         }
-        if (t[0] > RI.skyMaxs[1][axis]) {
-          RI.skyMaxs[1][axis] = t[0]
+        if (tval > skymaxs1[axis]) {
+          skymaxs1[axis] = tval
         }
       }
     }
@@ -56696,9 +57061,14 @@
       var dists
       var sides
       var newv
-      var newc = [0, 0]
+      var newv0
+      var newv1
+      var newc0 // JS: newc[0] and newc[1] of C, in locals: no array per call
+      var newc1
+      var n0
+      var n1
+      var n2
       var i
-      var j
 
       if (nump > MAX_CLIP_VERTS) {
         gEngfuncs.Host_Error("%s: MAX_CLIP_VERTS\n", "ClipSkyPolygon")
@@ -56718,10 +57088,13 @@
 
         front = back = false
         norm = skyclip[stage]
+        n0 = norm[0] // JS: the normal in locals: faster
+        n1 = norm[1]
+        n2 = norm[2]
         // JS: v is the index of the vertex in vecs (3 numbers per vertex)
         for (i = 0; i < nump; i++) {
           v = i * 3
-          d = vecs[v] * norm[0] + vecs[v + 1] * norm[1] + vecs[v + 2] * norm[2]
+          d = vecs[v] * n0 + vecs[v + 1] * n1 + vecs[v + 2] * n2
           if (d > ON_EPSILON) {
             front = true
             sides[i] = SIDE_FRONT
@@ -56743,6 +57116,8 @@
       }
 
       newv = ClipSkyPolygon_newv[stage]
+      newv0 = newv[0] // JS: in locals: faster
+      newv1 = newv[1]
 
       // clip it
       sides[i] = sides[0]
@@ -56750,28 +57125,28 @@
       vecs[i * 3] = vecs[0]
       vecs[i * 3 + 1] = vecs[1]
       vecs[i * 3 + 2] = vecs[2]
-      newc[0] = newc[1] = 0
+      newc0 = newc1 = 0
 
       for (i = 0; i < nump; i++) {
         v = i * 3
-        if (newc[0] > MAX_CLIP_VERTS - 2 || newc[1] > MAX_CLIP_VERTS - 2) {
+        if (newc0 > MAX_CLIP_VERTS - 2 || newc1 > MAX_CLIP_VERTS - 2) {
           gEngfuncs.Host_Error("%s: MAX_CLIP_VERTS\n", "ClipSkyPolygon")
         }
 
         switch (sides[i]) {
           case SIDE_FRONT:
-            ClipSkyPolygon_CopyVert(vecs, v, newv[0], newc[0])
-            newc[0] = newc[0] + 1
+            ClipSkyPolygon_CopyVert(vecs, v, newv0, newc0)
+            newc0 = newc0 + 1
             break
           case SIDE_BACK:
-            ClipSkyPolygon_CopyVert(vecs, v, newv[1], newc[1])
-            newc[1] = newc[1] + 1
+            ClipSkyPolygon_CopyVert(vecs, v, newv1, newc1)
+            newc1 = newc1 + 1
             break
           case SIDE_ON:
-            ClipSkyPolygon_CopyVert(vecs, v, newv[0], newc[0])
-            newc[0] = newc[0] + 1
-            ClipSkyPolygon_CopyVert(vecs, v, newv[1], newc[1])
-            newc[1] = newc[1] + 1
+            ClipSkyPolygon_CopyVert(vecs, v, newv0, newc0)
+            newc0 = newc0 + 1
+            ClipSkyPolygon_CopyVert(vecs, v, newv1, newc1)
+            newc1 = newc1 + 1
             break
         }
 
@@ -56784,18 +57159,24 @@
         }
 
         d = dists[i] / (dists[i] - dists[i + 1])
-        for (j = 0; j < 3; j++) {
-          e = vecs[v + j] + d * (vecs[v + j + 3] - vecs[v + j])
-          newv[0][newc[0] * 3 + j] = e
-          newv[1][newc[1] * 3 + j] = e
-        }
-        newc[0] = newc[0] + 1
-        newc[1] = newc[1] + 1
+        // JS: the loop on j of C written out: faster (the arrays are not the
+        // same, so the reads and writes give the same numbers)
+        e = vecs[v] + d * (vecs[v + 3] - vecs[v])
+        newv0[newc0 * 3] = e
+        newv1[newc1 * 3] = e
+        e = vecs[v + 1] + d * (vecs[v + 4] - vecs[v + 1])
+        newv0[newc0 * 3 + 1] = e
+        newv1[newc1 * 3 + 1] = e
+        e = vecs[v + 2] + d * (vecs[v + 5] - vecs[v + 2])
+        newv0[newc0 * 3 + 2] = e
+        newv1[newc1 * 3 + 2] = e
+        newc0 = newc0 + 1
+        newc1 = newc1 + 1
       }
 
       // continue
-      ClipSkyPolygon(newc[0], newv[0], stage + 1)
-      ClipSkyPolygon(newc[1], newv[1], stage + 1)
+      ClipSkyPolygon(newc0, newv0, stage + 1)
+      ClipSkyPolygon(newc1, newv1, stage + 1)
     }
 
     // JS only: VectorCopy( v, newv[side][count] ) of ClipSkyPolygon on the flat
@@ -56806,15 +57187,20 @@
       dst[count * 3 + 2] = src[ofs + 2]
     }
 
+    // JS: the locals b and v of MakeSkyVec, made once (each element is written
+    // before it is read, and glVertex3fv copies v at once)
+    var MakeSkyVec_b = [0, 0, 0]
+    var MakeSkyVec_v = [0, 0, 0]
+
     function MakeSkyVec(s, t, axis) {
       var farclip = RI.farClip | 0
 
-      var b = [0, 0, 0]
+      var b = MakeSkyVec_b
       b[0] = s * (farclip >> 1)
       b[1] = t * (farclip >> 1)
       b[2] = farclip >> 1
 
-      var v = [0, 0, 0]
+      var v = MakeSkyVec_v
       for (var j = 0; j < 3; j++) {
         var k = st_to_vec[axis][j]
         v[j] = k < 0 ? -b[-k - 1] : b[k - 1]
@@ -56884,15 +57270,17 @@
 
       // calculate vertex values for sky box
       var verts = R_AddSkyBoxSurface_verts
+      var org = RI.cullorigin // JS: in a local: faster
       for (p = fa.polys; p; p = p.next) {
         if (p.numverts > MAX_CLIP_VERTS) {
           gEngfuncs.Host_Error("%s: MAX_CLIP_VERTS\n", "R_AddSkyBoxSurface")
         }
 
+        var pverts = p.verts // JS: in a local: faster
         for (i = 0; i < p.numverts; i++) {
-          verts[i * 3] = p.verts[i * VERTEXSIZE] - RI.cullorigin[0]
-          verts[i * 3 + 1] = p.verts[i * VERTEXSIZE + 1] - RI.cullorigin[1]
-          verts[i * 3 + 2] = p.verts[i * VERTEXSIZE + 2] - RI.cullorigin[2]
+          verts[i * 3] = pverts[i * VERTEXSIZE] - org[0]
+          verts[i * 3 + 1] = pverts[i * VERTEXSIZE + 1] - org[1]
+          verts[i * 3 + 2] = pverts[i * VERTEXSIZE + 2] - org[2]
         }
         ClipSkyPolygon(p.numverts, verts, 0)
       }
@@ -57476,6 +57864,7 @@
     var WEBGL_PROJECTION_DEPTH = 8
     var WEBGL_TEXTURE_DEPTH = 8
     var WEBGL_VIEW_SLOTS = 1024 // views of the batch arrays kept (WebGL_View)
+    var WEBGL_IBO_HEAD = 32 // first indices of wgl.ibo noted (WebGL_SameIndices)
 
     // attribute locations
     var WEBGL_ATTR_POS = 0
@@ -57529,9 +57918,7 @@
       this.texture = new WebGL_MatrixStack_t(WEBGL_TEXTURE_DEPTH)
       this.verTM = 0
       this.texA = 1.0 // the bound texture has alpha (for GL_REPLACE)
-      this.verTexA = 0
       this.texM = 0 // how the bound texture keeps its pixels (WEBGL_TEXM_*)
-      this.verTexM = 0
       this.genEnabled = 0 // GL_TEXTURE_GEN_S/T/R/Q, recorded only
       this.tc = [0, 0, 0, 1] // current texture coordinates
       this.array = new WebGL_ClientArray_t()
@@ -57636,6 +58023,8 @@
       this.readBuffer = GL_BACK
       this.caps = {} // recorded capabilities (glEnable without WebGL equivalent)
       this.hints = {}
+      this.hintTarget = -1 // the last hint recorded (glHint)
+      this.hintMode = -1
       this.applied = new WebGL_GLState_t() // what WebGL has
       this.stateDirty = false // the state above may differ from wgl.applied
       this.lineWidthRange = [1, 1] // ALIASED_LINE_WIDTH_RANGE
@@ -57668,6 +58057,8 @@
       this.numIndices = 0
       this.vertsViews = new WebGL_Views_t() // views of u8 (WebGL_View)
       this.indicesViews = new WebGL_Views_t() // views of indices
+      this.iboHead = new Uint16Array(WEBGL_IBO_HEAD) // first indices in wgl.ibo
+      this.iboCount = 0 // the indices wgl.ibo holds (0: none known)
       this.batchMode = GL_TRIANGLES
       this.elems = new Int32Array(4096) // element list of a primitive
       this.inBegin = false
@@ -57681,6 +58072,12 @@
       this.programs = {}
       this.currentProgram = null
       this.drawUnits = [false, false, false, false]
+      // JS only: the program of the last batch, the units it sampled and the
+      // version of the state its key was made of (WebGL_UseProgram)
+      this.keyVer = 0 // goes up when a state the program key is made of changes
+      this.lastProg = null
+      this.lastUnits = [false, false, false, false]
+      this.lastKeyVer = -1
 
       // textures (gl_webgl_tex.js)
       this.textures = {} // WebGL_Texture_t by name
@@ -58110,6 +58507,21 @@
         obj[key] = wgl.keptVal[i]
         wgl.keptVal[i] = v
       }
+      wgl.keyVer = wgl.keyVer + 1 // a state of the program key may change
+    }
+
+    // JS only: after WebGL_SwapKept, gives the state back its current values
+    // and forgets the kept ones, in one pass (the second WebGL_SwapKept and
+    // WebGL_ForgetKept did it in two, and left in wgl.keptVal values that
+    // nothing reads): faster
+    function WebGL_RestoreKept() {
+      var i
+      for (i = 0; i < wgl.numKept; i++) {
+        wgl.keptObj[i][wgl.keptKey[i]] = wgl.keptVal[i]
+        wgl.keptObj[i] = null
+      }
+      wgl.numKept = 0
+      wgl.keyVer = wgl.keyVer + 1 // a state of the program key may change
     }
 
     /*
@@ -58401,7 +58813,7 @@
 
     // enables or disables a capability
     function WebGL_SetCap(cap, on) {
-      var u = wgl.units[wgl.activeUnit]
+      var u
       var bit
 
       on = on ? true : false
@@ -58431,24 +58843,29 @@
           if (wgl.alphaTest !== on) {
             WebGL_Keep(wgl, "alphaTest")
             wgl.alphaTest = on
+            wgl.keyVer = wgl.keyVer + 1
           }
           return
         case GL_FOG:
           if (wgl.fog !== on) {
             WebGL_Keep(wgl, "fog")
             wgl.fog = on
+            wgl.keyVer = wgl.keyVer + 1
           }
           return
         // the texture enables draw the batch: glBindTexture (gl_webgl_tex.js)
         // draws it only when the unit is enabled, so the batch's units must be
         // the current ones
         case GL_TEXTURE_2D:
+          // JS: the unit is looked up only for the caps of a unit: faster
+          u = wgl.units[wgl.activeUnit]
           if (u.enabled2D !== on) {
             WebGL_Change()
             u.enabled2D = on
           }
           return
         case GL_TEXTURE_1D:
+          u = wgl.units[wgl.activeUnit]
           if (u.enabled1D !== on) {
             WebGL_Change()
             u.enabled1D = on
@@ -58458,6 +58875,7 @@
         case GL_TEXTURE_GEN_T:
         case GL_TEXTURE_GEN_R:
         case GL_TEXTURE_GEN_Q:
+          u = wgl.units[wgl.activeUnit]
           bit = 1 << (cap - GL_TEXTURE_GEN_S)
           u.genEnabled = on ? u.genEnabled | bit : u.genEnabled & ~bit
           return
@@ -58532,6 +58950,7 @@
       }
       WebGL_Keep(wgl, "alphaFunc")
       wgl.alphaFunc = func
+      wgl.keyVer = wgl.keyVer + 1
       if (wgl.alphaRef !== ref) {
         WebGL_Keep(wgl, "alphaRef")
         WebGL_KeepVersion(wgl, "verAlpha")
@@ -58621,6 +59040,14 @@
     }
 
     function glHint(target, mode) {
+      // JS: the hint given last is not stored again (the renderer gives
+      // GL_FOG_HINT at each frame, and a store by number into the object is
+      // slow): faster, with the same values recorded
+      if (wgl.hintTarget === target && wgl.hintMode === mode) {
+        return
+      }
+      wgl.hintTarget = target
+      wgl.hintMode = mode
       wgl.hints[target] = mode // recorded only
     }
 
@@ -58756,6 +59183,7 @@
           if (wgl.fogMode !== (param | 0)) {
             WebGL_Keep(wgl, "fogMode")
             wgl.fogMode = param | 0
+            wgl.keyVer = wgl.keyVer + 1
           }
           return
         case GL_FOG_DENSITY:
@@ -58844,6 +59272,7 @@
       if (obj[key] !== value) {
         WebGL_Keep(obj, key)
         obj[key] = value
+        wgl.keyVer = wgl.keyVer + 1
         if (versioned) {
           WebGL_KeepVersion(env, "ver")
           env.ver = env.ver + 1
@@ -59169,9 +59598,45 @@
     ==============================================================================
     */
 
+    // JS only: bytes 12 to 47 of the vertex that glBegin/glEnd makes now (the
+    // color bytes of wgl.colorBytes, then s and t of each unit's tc) as the
+    // batch stores them, so that WebGL_EmitVertex copies them as 9 words of 32
+    // bits: the same bytes, faster than 4 bytes and 8 floats read from the
+    // units. The functions that set wgl.colorBytes and the tc of a unit set
+    // them too; WebGL_VertexWords makes them again from those for a new wgl.
+    var WebGL_tailBuffer = new ArrayBuffer(36)
+    var WebGL_tailWords = new Int32Array(WebGL_tailBuffer)
+    var WebGL_tailFloats = new Float32Array(WebGL_tailBuffer)
+    var WebGL_tailBytes = new Uint8Array(WebGL_tailBuffer)
+    var WebGL_wordsOwner = null // the wgl of WebGL_batchWords and the words above
+    var WebGL_batchWords = null // wgl.buffer as 32 bit words
+    var WebGL_colorSource = null // the last color array of WebGL_CopyArraysOnePass
+    var WebGL_colorSourceWords = null // the same, as 32 bit words
+
+    // JS only: the words above for the current wgl (glBegin and
+    // WebGL_CopyArraysOnePass call it when it is not the one they were made for)
+    function WebGL_VertexWords() {
+      var tf = WebGL_tailFloats
+      var tb = WebGL_tailBytes
+      var cb = wgl.colorBytes
+      var j
+
+      WebGL_wordsOwner = wgl
+      WebGL_batchWords = new Int32Array(wgl.buffer)
+      tb[0] = cb[0]
+      tb[1] = cb[1]
+      tb[2] = cb[2]
+      tb[3] = cb[3]
+      for (j = 0; j < WEBGL_MAX_UNITS; j++) {
+        tf[1 + j * 2] = wgl.units[j].tc[0]
+        tf[2 + j * 2] = wgl.units[j].tc[1]
+      }
+    }
+
     function WebGL_SetColor(r, g, b, a) {
       var c = wgl.color
       var cb = wgl.colorBytes
+      var tb = WebGL_tailBytes
       c[0] = r
       c[1] = g
       c[2] = b
@@ -59180,6 +59645,10 @@
       cb[1] = g <= 0 ? 0 : g >= 1 ? 255 : Math.round(g * 255)
       cb[2] = b <= 0 ? 0 : b >= 1 ? 255 : Math.round(b * 255)
       cb[3] = a <= 0 ? 0 : a >= 1 ? 255 : Math.round(a * 255)
+      tb[0] = cb[0] // JS: the bytes of the vertices of glBegin (see above)
+      tb[1] = cb[1]
+      tb[2] = cb[2]
+      tb[3] = cb[3]
     }
 
     function glColor4f(r, g, b, a) {
@@ -59205,6 +59674,7 @@
     function glColor4ub(r, g, b, a) {
       var c = wgl.color
       var cb = wgl.colorBytes
+      var tb = WebGL_tailBytes
       c[0] = (r & 255) / 255
       c[1] = (g & 255) / 255
       c[2] = (b & 255) / 255
@@ -59213,6 +59683,10 @@
       cb[1] = g & 255
       cb[2] = b & 255
       cb[3] = a & 255
+      tb[0] = r & 255 // JS: the bytes of the vertices of glBegin (see above)
+      tb[1] = g & 255
+      tb[2] = b & 255
+      tb[3] = a & 255
     }
 
     function glColor3ub(r, g, b) {
@@ -59225,10 +59699,13 @@
 
     function WebGL_SetTexCoord(unit, s, t, r, q) {
       var tc = wgl.units[unit].tc
+      var tf = WebGL_tailFloats
       tc[0] = s
       tc[1] = t
       tc[2] = r
       tc[3] = q
+      tf[1 + unit * 2] = s // JS: the bytes of the vertices of glBegin
+      tf[2 + unit * 2] = t
     }
 
     function glTexCoord1f(s) {
@@ -59237,10 +59714,13 @@
 
     function glTexCoord2f(s, t) {
       var tc = wgl.units[0].tc
+      var tf = WebGL_tailFloats
       tc[0] = s
       tc[1] = t
       tc[2] = 0
       tc[3] = 1
+      tf[1] = s // JS: the bytes of the vertices of glBegin
+      tf[2] = t
     }
 
     function glTexCoord3f(s, t, r) {
@@ -59354,13 +59834,13 @@
     // writes, or -1 for no vertex. The position is not given to this function:
     // where V8 does not inline it, each number given to it is an object made
     // for the call (three a vertex, most of the garbage of the particles)
+    // JS: the color bytes and the texture coordinates of the 4 units are
+    // copied as the 9 words of WebGL_tailWords (see WebGL_VertexWords): the
+    // same bytes. glBegin made WebGL_batchWords for this wgl.
     function WebGL_EmitVertex() {
-      var f = wgl.f32
-      var u8 = wgl.u8
-      var cb = wgl.colorBytes
-      var units = wgl.units
+      var w = WebGL_batchWords
+      var t = WebGL_tailWords
       var o
-      var b
 
       if (!wgl.inBegin) {
         return -1 // JS: a vertex outside glBegin/glEnd does nothing
@@ -59370,19 +59850,15 @@
       }
 
       o = wgl.numVerts * WEBGL_VERTEX_FLOATS
-      b = o * 4 + 12
-      u8[b] = cb[0]
-      u8[b + 1] = cb[1]
-      u8[b + 2] = cb[2]
-      u8[b + 3] = cb[3]
-      f[o + 4] = units[0].tc[0]
-      f[o + 5] = units[0].tc[1]
-      f[o + 6] = units[1].tc[0]
-      f[o + 7] = units[1].tc[1]
-      f[o + 8] = units[2].tc[0]
-      f[o + 9] = units[2].tc[1]
-      f[o + 10] = units[3].tc[0]
-      f[o + 11] = units[3].tc[1]
+      w[o + 3] = t[0]
+      w[o + 4] = t[1]
+      w[o + 5] = t[2]
+      w[o + 6] = t[3]
+      w[o + 7] = t[4]
+      w[o + 8] = t[5]
+      w[o + 9] = t[6]
+      w[o + 10] = t[7]
+      w[o + 11] = t[8]
       wgl.numVerts = wgl.numVerts + 1
       return o
     }
@@ -59422,6 +59898,9 @@
         WebGL_SetError(wgl.inBegin ? GL_INVALID_OPERATION : GL_INVALID_ENUM)
         return
       }
+      if (WebGL_wordsOwner !== wgl) {
+        WebGL_VertexWords() // JS: for WebGL_EmitVertex
+      }
       wgl.inBegin = true
       wgl.primMode = mode
       wgl.primStart = wgl.numVerts
@@ -59439,15 +59918,55 @@
 
       count = wgl.numVerts - wgl.primStart
       if (WebGL_ReserveIndices(wgl.primMode, count)) {
-        elems = WebGL_Elems(count)
-        for (i = 0; i < count; i++) {
-          elems[i] = i
+        if (!WebGL_AddBeginTriangles(wgl.primMode, count)) {
+          elems = WebGL_Elems(count)
+          for (i = 0; i < count; i++) {
+            elems[i] = i
+          }
+          WebGL_AddPrimitive(wgl.primMode, count, true)
         }
-        WebGL_AddPrimitive(wgl.primMode, count, true)
       } else {
         wgl.numVerts = wgl.primStart // nothing to draw
       }
       wgl.inBegin = false
+    }
+
+    // JS only: what WebGL_AddPrimitive does for a polygon, a fan or quads of
+    // glBegin drawn as triangles (the faces of the world, the pictures of the
+    // HUD), with the element i written as i: glEnd's element list is 0, 1, 2...
+    // The same indices, without filling and reading the list. Returns false,
+    // with nothing done, for the other primitives and classes.
+    function WebGL_AddBeginTriangles(mode, count) {
+      var idx = wgl.indices
+      var n = wgl.numIndices
+      var base = wgl.primStart
+      var i
+
+      if (wgl.batchMode !== GL_TRIANGLES) {
+        return false
+      }
+      if (mode === GL_POLYGON || mode === GL_TRIANGLE_FAN) {
+        for (i = 1; i + 1 < count; i++) {
+          idx[n] = base
+          idx[n + 1] = base + i
+          idx[n + 2] = base + (i + 1)
+          n = n + 3
+        }
+      } else if (mode === GL_QUADS) {
+        for (i = 0; i + 3 < count; i = i + 4) {
+          idx[n] = base + i
+          idx[n + 1] = base + (i + 1)
+          idx[n + 2] = base + (i + 2)
+          idx[n + 3] = base + i
+          idx[n + 4] = base + (i + 2)
+          idx[n + 5] = base + (i + 3)
+          n = n + 6
+        }
+      } else {
+        return false
+      }
+      wgl.numIndices = n
+      return true
     }
 
     // the element list, with room for count elements
@@ -59790,6 +60309,10 @@
         WebGL_Flush()
       }
       start = wgl.numVerts
+      if (WebGL_CopyArraysOnePass(first, count, start)) {
+        wgl.numVerts = start + count
+        return start
+      }
 
       // positions
       src = va.pointer
@@ -59886,6 +60409,92 @@
       return start
     }
 
+    // JS only: WebGL_CopyArrays for the arrays of the studio models (positions
+    // of 3 or more numbers, colors of 4 bytes from a Uint8Array, texture
+    // coordinates from an array for unit 0, the other units off) in one pass
+    // over the vertices, each color as one word of 32 bits: the same bytes
+    // where the three loops of WebGL_CopyArrays put them (none in the
+    // coordinates of the units that are off), faster. Returns false, with
+    // nothing done, for other arrays.
+    function WebGL_CopyArraysOnePass(first, count, start) {
+      var va = wgl.vertexArray
+      var ca = wgl.colorArray
+      var units = wgl.units
+      var ta = units[0].array
+      var f = wgl.f32
+      var col = ca.pointer
+      var pos
+      var tc
+      var w
+      var cw
+      var stepV
+      var stepT
+      var o
+      var end
+      var p
+      var c
+      var q
+
+      if (
+        va.size <= 2 ||
+        !ca.enabled ||
+        !(col instanceof Uint8Array) ||
+        ca.type === GL_FLOAT ||
+        ca.size <= 3 ||
+        WebGL_ArrayStep(ca) !== 4 ||
+        (first + count) * 4 > col.length ||
+        (!units[0].enabled2D && !units[0].enabled1D) ||
+        !ta.enabled ||
+        !ta.pointer ||
+        units[1].enabled2D ||
+        units[1].enabled1D ||
+        units[2].enabled2D ||
+        units[2].enabled1D ||
+        units[3].enabled2D ||
+        units[3].enabled1D
+      ) {
+        return false
+      }
+      if (col !== WebGL_colorSource) {
+        if (col.byteOffset & 3) {
+          return false
+        }
+        WebGL_colorSource = col
+        WebGL_colorSourceWords = new Int32Array(
+          col.buffer,
+          col.byteOffset,
+          col.length >> 2
+        )
+      }
+      if (WebGL_wordsOwner !== wgl) {
+        WebGL_VertexWords()
+      }
+
+      w = WebGL_batchWords
+      cw = WebGL_colorSourceWords
+      pos = va.pointer
+      tc = ta.pointer
+      stepV = WebGL_ArrayStep(va)
+      stepT = WebGL_ArrayStep(ta)
+      p = first * stepV
+      c = first
+      q = first * stepT
+      o = start * WEBGL_VERTEX_FLOATS
+      end = (start + count) * WEBGL_VERTEX_FLOATS
+      for (; o < end; o = o + WEBGL_VERTEX_FLOATS) {
+        f[o] = pos[p]
+        f[o + 1] = pos[p + 1]
+        f[o + 2] = pos[p + 2]
+        w[o + 3] = cw[c]
+        f[o + 4] = tc[q]
+        f[o + 5] = tc[q + 1]
+        p = p + stepV
+        c = c + 1
+        q = q + stepT
+      }
+      return true
+    }
+
     function WebGL_FloatToByte(v) {
       return v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255)
     }
@@ -59919,6 +60528,9 @@
       var elems
       var i
       var v
+      var idx
+      var n
+      var last
       if (wgl.inBegin) {
         WebGL_SetError(GL_INVALID_OPERATION)
         return
@@ -59932,6 +60544,21 @@
       }
       first = WebGL_CopyArrays(start, end - start + 1)
       if (first < 0) {
+        return
+      }
+      if (mode === GL_TRIANGLES && wgl.batchMode === GL_TRIANGLES) {
+        // JS: what WebGL_AddPrimitive does for these triangles (the studio
+        // models), with each element written as an index at once: the same
+        // indices (a Uint16Array keeps the low 16 bits of the element, as
+        // the Int32Array of the element list did), without the list
+        idx = wgl.indices
+        n = wgl.numIndices
+        last = count - (count % 3)
+        for (i = 0; i < last; i++) {
+          v = indices[i]
+          idx[n + i] = first + (v - start)
+        }
+        wgl.numIndices = n + last
         return
       }
       elems = WebGL_Elems(count)
@@ -60026,6 +60653,38 @@
       return view
     }
 
+    // JS only: whether the index buffer holds already the count indices of
+    // the batch at its start (a small batch, such as the one quad of a HUD
+    // picture or of a sprite, after a batch that began with the same
+    // indices): the draw then reads the same indices from the storage it
+    // has, which the earlier draws only read, and WebGL_Flush calls no
+    // bufferData for them. Otherwise the buffer is about to get the batch's
+    // indices, and the first of them are noted here
+    function WebGL_SameIndices(count) {
+      var idx = wgl.indices
+      var head = wgl.iboHead
+      var n = count < WEBGL_IBO_HEAD ? count : WEBGL_IBO_HEAD
+      var i = 0
+
+      if (count <= WEBGL_IBO_HEAD && count <= wgl.iboCount) {
+        for (; i < count; i++) {
+          if (idx[i] !== head[i]) {
+            break
+          }
+        }
+        if (i === count) {
+          return true
+        }
+      }
+
+      // the first i are the same already
+      for (; i < n; i++) {
+        head[i] = idx[i]
+      }
+      wgl.iboCount = count
+      return false
+    }
+
     // draws the batch, with the state it was made with
     function WebGL_Flush() {
       var gl = webgl
@@ -60053,11 +60712,15 @@
             WebGL_View(wgl.vertsViews, wgl.u8, n, WEBGL_VERTEX_SIZE),
             gl.STREAM_DRAW
           )
-          gl.bufferData(
-            gl.ELEMENT_ARRAY_BUFFER,
-            WebGL_View(wgl.indicesViews, wgl.indices, count, 1),
-            gl.STREAM_DRAW
-          )
+          // JS: no new storage for indices the buffer holds already
+          // (WebGL_SameIndices): the draw reads the same ones, faster
+          if (!WebGL_SameIndices(count)) {
+            gl.bufferData(
+              gl.ELEMENT_ARRAY_BUFFER,
+              WebGL_View(wgl.indicesViews, wgl.indices, count, 1),
+              gl.STREAM_DRAW
+            )
+          }
 
           // the attributes point into the buffer already (WebGL_Init)
           for (i = 0; i < WEBGL_MAX_UNITS; i++) {
@@ -60075,11 +60738,10 @@
           gl.drawElements(wgl.batchMode, count, gl.UNSIGNED_SHORT, 0)
         }
         if (kept) {
-          WebGL_SwapKept() // back to the current state
+          WebGL_RestoreKept() // back to the current state
           wgl.stateDirty = true
         }
-      }
-      if (kept) {
+      } else if (kept) {
         WebGL_ForgetKept()
       }
 
@@ -60167,8 +60829,12 @@
       this.verMVP = -1
       this.verMV = -1
       this.verTM = [-1, -1, -1, -1]
-      this.verTexA = [-1, -1, -1, -1]
-      this.verTexM = [-1, -1, -1, -1]
+      // JS: the values last given to u_texA<i> and u_texM<i> (-1: none yet),
+      // in place of versions: a unit that binds a texture of another kind and
+      // then one of the first kind again sets them again only in a program
+      // that saw the other value
+      this.texA = [-1, -1, -1, -1]
+      this.texM = [-1, -1, -1, -1]
       this.verEnv = [-1, -1, -1, -1]
       this.verAlpha = -1
       this.verFog = -1
@@ -60630,14 +61296,31 @@
     // its uniforms; units: the units that sample a texture
     function WebGL_UseProgram(units) {
       var gl = webgl
-      var key = WebGL_ProgramKey(units)
-      var prog = wgl.programs[key]
+      var key
+      var prog = wgl.lastProg
+      var last = wgl.lastUnits
+      var same = prog !== null && wgl.lastKeyVer === wgl.keyVer
       var i
       var u
 
-      if (prog === undefined) {
-        prog = WebGL_MakeProgram(key, units)
-        wgl.programs[key] = prog
+      // JS: the program of the last batch again when neither the units nor a
+      // state the key is made of changed since (WebGL_ProgramKey would give
+      // its key again): faster
+      for (i = 0; same && i < WEBGL_MAX_UNITS; i++) {
+        same = last[i] === units[i]
+      }
+      if (!same) {
+        key = WebGL_ProgramKey(units)
+        prog = wgl.programs[key]
+        if (prog === undefined) {
+          prog = WebGL_MakeProgram(key, units)
+          wgl.programs[key] = prog
+        }
+        wgl.lastProg = prog
+        wgl.lastKeyVer = wgl.keyVer
+        for (i = 0; i < WEBGL_MAX_UNITS; i++) {
+          last[i] = units[i]
+        }
       }
       if (!prog) {
         return null
@@ -60678,13 +61361,13 @@
           gl.uniformMatrix4fv(prog.u_tm[i], false, WebGL_TopMatrix(u.texture))
           prog.verTM[i] = u.verTM
         }
-        if (prog.verTexA[i] !== u.verTexA) {
+        if (prog.texA[i] !== u.texA) {
           gl.uniform1f(prog.u_texA[i], u.texA)
-          prog.verTexA[i] = u.verTexA
+          prog.texA[i] = u.texA
         }
-        if (prog.verTexM[i] !== u.verTexM) {
+        if (prog.texM[i] !== u.texM) {
           gl.uniform1f(prog.u_texM[i], u.texM)
-          prog.verTexM[i] = u.verTexM
+          prog.texM[i] = u.texM
         }
         if (prog.verEnv[i] !== u.env.ver) {
           gl.uniform4fv(prog.u_envColor[i], u.env.color)
@@ -60781,6 +61464,9 @@
       this.glWrapS = -1
       this.glWrapT = -1
       this.glAniso = -1
+      // JS only: WebGL has what WebGL_ApplyParams makes of the parameters
+      // and levels above (false when one of them changes)
+      this.paramsDone = false
     }
 
     function WebGL_InitTextures() {
@@ -60825,11 +61511,22 @@
     // the GL parameters say, as far as WebGL 1 can
     function WebGL_ApplyParams(tex) {
       var gl = webgl
-      var pot = WebGL_IsPOT(tex.width[0]) && WebGL_IsPOT(tex.height[0])
-      var min = tex.minFilter
-      var wrapS = tex.wrapS
-      var wrapT = tex.wrapT
-      var aniso = tex.anisotropy
+      var pot
+      var min
+      var wrapS
+      var wrapT
+      var aniso
+
+      // JS: nothing changed since the last time (it would compute the same
+      // values, which WebGL has, and call nothing): faster
+      if (tex.paramsDone) {
+        return
+      }
+      pot = WebGL_IsPOT(tex.width[0]) && WebGL_IsPOT(tex.height[0])
+      min = tex.minFilter
+      wrapS = tex.wrapS
+      wrapT = tex.wrapT
+      aniso = tex.anisotropy
 
       if (WebGL_IsMipFilter(min) && (!pot || !WebGL_MipComplete(tex))) {
         min =
@@ -60873,6 +61570,7 @@
         )
         tex.glAniso = tex.anisotropy
       }
+      tex.paramsDone = true
     }
 
     // binds tex to WebGL unit `unit` (and makes that unit active)
@@ -60893,8 +61591,6 @@
       var i
       var u
       var tex
-      var a
-      var m
       for (i = 0; i < WEBGL_MAX_UNITS; i++) {
         if (!units[i]) {
           continue
@@ -60903,16 +61599,9 @@
         tex = wgl.textures[u.enabled2D ? u.bound2D : u.bound1D]
         WebGL_GLBind(i, tex)
         WebGL_ApplyParams(tex)
-        a = tex.fmt === WEBGL_FMT_RGB || tex.fmt === WEBGL_FMT_LUMINANCE ? 0.0 : 1.0
-        if (u.texA !== a) {
-          u.texA = a
-          u.verTexA = u.verTexA + 1
-        }
-        m = WebGL_TexMode(tex)
-        if (u.texM !== m) {
-          u.texM = m
-          u.verTexM = u.verTexM + 1
-        }
+        u.texA =
+          tex.fmt === WEBGL_FMT_RGB || tex.fmt === WEBGL_FMT_LUMINANCE ? 0.0 : 1.0
+        u.texM = WebGL_TexMode(tex)
       }
     }
 
@@ -61041,30 +61730,35 @@
           if (tex.minFilter !== (param | 0)) {
             WebGL_Change()
             tex.minFilter = param | 0
+            tex.paramsDone = false
           }
           return
         case GL_TEXTURE_MAG_FILTER:
           if (tex.magFilter !== (param | 0)) {
             WebGL_Change()
             tex.magFilter = param | 0
+            tex.paramsDone = false
           }
           return
         case GL_TEXTURE_WRAP_S:
           if (tex.wrapS !== (param | 0)) {
             WebGL_Change()
             tex.wrapS = param | 0
+            tex.paramsDone = false
           }
           return
         case GL_TEXTURE_WRAP_T:
           if (tex.wrapT !== (param | 0)) {
             WebGL_Change()
             tex.wrapT = param | 0
+            tex.paramsDone = false
           }
           return
         case GL_TEXTURE_MAX_ANISOTROPY_EXT:
           if (tex.anisotropy !== param) {
             WebGL_Change()
             tex.anisotropy = param
+            tex.paramsDone = false
           }
           return
       }
@@ -61640,6 +62334,7 @@
         // texture is drawn without mipmaps, see WebGL_ApplyParams)
         tex.width[level] = 0
         tex.height[level] = 0
+        tex.paramsDone = false
         return
       }
 
@@ -61675,6 +62370,7 @@
       }
       // the filter WebGL can use may change with the levels
       tex.glMin = -1
+      tex.paramsDone = false
       WebGL_ApplyParams(tex)
       WebGL_TouchLater(tex)
     }
@@ -109246,6 +109942,31 @@
       return anim
     }
 
+    // JS: for each bone of the current header, 1 when the legs of a player
+    // take it from the gait sequence, 0 when it comes from the upper body's
+    // sequence (gstudio_FindLegBones).
+    var gstudio_legBones = new Uint8Array(MAXSTUDIOBONES)
+
+    // JS: fills gstudio_legBones from the names of the bones: the bones from
+    // the first to "Bip01 Spine", and from each child of "Bip01 Pelvis" to the
+    // next "Bip01 Spine", are the legs.
+    function gstudio_FindLegBones(hdr) {
+      var bones = hdr.bones
+      var legs = true
+      var i
+      for (i = 0; i < hdr.numbones; i++) {
+        if (bones[i].name === "Bip01 Spine") {
+          legs = false
+        } else if (
+          bones[i].parent >= 0 &&
+          bones[bones[i].parent].name === "Bip01 Pelvis"
+        ) {
+          legs = true
+        }
+        gstudio_legBones[i] = legs ? 1 : 0
+      }
+    }
+
     // The bones of one sequence at a frame, into (pos, quat). anim is what
     // StudioGetAnim gave for that sequence, blend and pitch are the two blend
     // values. A sequence of nine blends is a grid of 3 by 3: blend picks the
@@ -109338,7 +110059,7 @@
       var anim
       var frame
       var fade
-      var legs
+      var legsFromGait
       var parent
       var i
       var boneMats
@@ -109363,6 +110084,16 @@
           ent.curstate.blending[0] = ent.curstate.blending[0] - 26
         }
         ent.latched.prevseqblending[0] = ent.curstate.blending[0]
+      }
+
+      // JS: when the legs come from the gait sequence (below), the upper
+      // body's sequence and its fade skip the bones of the legs, and the gait
+      // sequence the others: their results were thrown away (Smdl_skipBones)
+      legsFromGait = info && !gstudio_SequenceOwnsLegs(ent.curstate.sequence)
+      if (legsFromGait) {
+        gstudio_FindLegBones(hdr)
+        Smdl_skipBones = gstudio_legBones
+        Smdl_skipFlag = 1
       }
 
       gstudio_SequenceBones(
@@ -109410,12 +110141,13 @@
       // the legs: the bones below the spine come from the gait sequence
       bones = hdr.bones
       info = this.m_pPlayerInfo
-      if (info && !gstudio_SequenceOwnsLegs(ent.curstate.sequence)) {
+      if (legsFromGait) {
         if (info.gaitsequence >= hdr.numseq) {
           info.gaitsequence = 0
         }
         seqdesc = hdr.seqdescs[info.gaitsequence]
         anim = this.StudioGetAnim(this.m_pRenderModel, seqdesc)
+        Smdl_skipFlag = 0
         this.StudioCalcRotations(
           gstudio_pos2,
           gstudio_quat2,
@@ -109424,17 +110156,9 @@
           anim.ofs,
           info.gaitframe
         )
-        legs = true
+        Smdl_skipBones = null
         for (i = 0; i < hdr.numbones; i++) {
-          if (bones[i].name === "Bip01 Spine") {
-            legs = false
-          } else if (
-            bones[i].parent >= 0 &&
-            bones[bones[i].parent].name === "Bip01 Pelvis"
-          ) {
-            legs = true
-          }
-          if (legs) {
+          if (gstudio_legBones[i] === 1) {
             StudioVectorCopy(gstudio_pos2[i], gstudio_pos[i])
             StudioVector4Copy(gstudio_quat2[i], gstudio_quat[i])
           }
@@ -110141,6 +110865,57 @@
     var Smdl_spanValid = 0
     var Smdl_spanTotal = 0
 
+    // JS: the bones whose result the bone setup of a player throws away
+    // (GameStudioModelRenderer.js: the legs of the upper body's sequence, the
+    // rest of the gait sequence). StudioCalcRotations and StudioSlerpBones
+    // leave bone b as it is when Smdl_skipBones is not null and
+    // Smdl_skipBones[b] is Smdl_skipFlag. Each bone is made on its own, so
+    // the bones that are kept get the same numbers. Null for any other model.
+    var Smdl_skipBones = null
+    var Smdl_skipFlag = 0
+
+    // JS: the bone matrices of the engine and the ones StudioSaveBones keeps,
+    // each as one Float64Array of MAXSTUDIOBONES matrices of 12 numbers (row
+    // after row), when their rows are laid out so (Smdl_FlatMatrices): then
+    // StudioSaveBones copies the numbers in one loop. Set by Init, for the
+    // renderer Smdl_flatOwner; null otherwise.
+    var Smdl_flatOwner = null
+    var Smdl_flatBones = null
+    var Smdl_flatLights = null
+    var Smdl_flatCachedBones = null
+    var Smdl_flatCachedLights = null
+
+    // JS: one Float64Array over the MAXSTUDIOBONES matrices of mats, when
+    // each row of matrix i is a view of 4 numbers at row 3 * i + r of one
+    // buffer; null when they are laid out in another way.
+    function Smdl_FlatMatrices(mats) {
+      var first
+      var row
+      var i
+      var r
+      if (!mats || mats.length < MAXSTUDIOBONES) {
+        return null
+      }
+      first = mats[0][0]
+      if (!(first instanceof Float64Array)) {
+        return null
+      }
+      for (i = 0; i < MAXSTUDIOBONES; i++) {
+        for (r = 0; r < 3; r++) {
+          row = mats[i][r]
+          if (
+            !(row instanceof Float64Array) ||
+            row.buffer !== first.buffer ||
+            row.length !== 4 ||
+            row.byteOffset !== first.byteOffset + 32 * (3 * i + r)
+          ) {
+            return null
+          }
+        }
+      }
+      return new Float64Array(first.buffer, first.byteOffset, 12 * MAXSTUDIOBONES)
+    }
+
     CStudioModelRenderer.prototype.Init = function () {
       var counter = [null]
       var drawn = [null]
@@ -110157,6 +110932,20 @@
       this.m_plighttransform = api.StudioGetLightTransform()
       this.m_paliastransform = api.StudioGetAliasTransform()
       this.m_protationmatrix = api.StudioGetRotationMatrix()
+      // JS: the flat views of StudioSaveBones (see Smdl_FlatMatrices)
+      Smdl_flatBones = Smdl_FlatMatrices(this.m_pbonetransform)
+      Smdl_flatLights = Smdl_FlatMatrices(this.m_plighttransform)
+      Smdl_flatCachedBones = Smdl_FlatMatrices(this.m_rgCachedBoneTransform)
+      Smdl_flatCachedLights = Smdl_FlatMatrices(this.smdlCachedLightTransform)
+      Smdl_flatOwner = null
+      if (
+        Smdl_flatBones &&
+        Smdl_flatLights &&
+        Smdl_flatCachedBones &&
+        Smdl_flatCachedLights
+      ) {
+        Smdl_flatOwner = this
+      }
     }
 
     // How far the entity being drawn is between its last two animation
@@ -110264,6 +111053,55 @@
       return pv
     }
 
+    // JS: for each bone number, the last angles StudioAngleQuaternion turned
+    // into a quaternion for a bone with the same angles at this frame and the
+    // next, and that quaternion (Smdl_AngleQuaternionKept). The quaternion is
+    // made of the sines and cosines of the angles alone, so the same angles
+    // give the same numbers: a bone that keeps its angles from one model, or
+    // one blend, to the next is not turned again.
+    var Smdl_keptValid = new Uint8Array(MAXSTUDIOBONES)
+    var Smdl_keptAngles = new Float64Array(3 * MAXSTUDIOBONES)
+    var Smdl_keptQuats = new Float64Array(4 * MAXSTUDIOBONES)
+
+    // JS: whether a and b are the same number, telling 0 from -0 (whose sines
+    // differ).
+    function Smdl_SameNumber(a, b) {
+      return a === b && (a !== 0 || 1 / a === 1 / b)
+    }
+
+    // JS: StudioAngleQuaternion(angles, q) for bone number b, or the quaternion
+    // kept for b when its angles are the same numbers.
+    function Smdl_AngleQuaternionKept(b, angles, q) {
+      var kept = Smdl_keptAngles
+      var quats = Smdl_keptQuats
+      var a = 3 * b
+      var k = 4 * b
+      var x = angles[0]
+      var y = angles[1]
+      var z = angles[2]
+      if (
+        Smdl_keptValid[b] === 1 &&
+        Smdl_SameNumber(kept[a], x) &&
+        Smdl_SameNumber(kept[a + 1], y) &&
+        Smdl_SameNumber(kept[a + 2], z)
+      ) {
+        q[0] = quats[k]
+        q[1] = quats[k + 1]
+        q[2] = quats[k + 2]
+        q[3] = quats[k + 3]
+        return
+      }
+      StudioAngleQuaternion(angles, q)
+      kept[a] = x
+      kept[a + 1] = y
+      kept[a + 2] = z
+      quats[k] = q[0]
+      quats[k + 1] = q[1]
+      quats[k + 2] = q[2]
+      quats[k + 3] = q[3]
+      Smdl_keptValid[b] = 1
+    }
+
     CStudioModelRenderer.prototype.StudioCalcRotations = function (
       pos,
       q,
@@ -110296,6 +111134,12 @@
       var c
       var motion
       var drift
+      var base = 0.0
+      var scale = 0.0
+      var angNow = 0.0
+      var angNext = 0.0
+      var skip = Smdl_skipBones
+      var skipFlag = Smdl_skipFlag
 
       if (f > seq.numframes - 1) {
         f = 0
@@ -110308,16 +111152,21 @@
       Smdl_ComputeControllers(this, hdr)
 
       for (b = 0; b < count; b++) {
+        if (skip !== null && skip[b] === skipFlag) {
+          continue // JS: a bone whose result is thrown away (Smdl_skipBones)
+        }
         bone = bones[b]
         at = ofs + 12 * b
 
-        // the rotation, at this frame and the next
+        // the rotation, at this frame and the next (JS: each value made in
+        // locals, then stored once: the same numbers, faster)
         for (j = 0; j < 3; j++) {
           c = 3 + j
           off = view.getUint16(at + 2 * c, true)
+          base = bone.value[c]
           if (off === 0) {
-            now[j] = bone.value[c]
-            next[j] = bone.value[c]
+            angNow = base
+            angNext = base
           } else {
             pv = Smdl_FindSpan(view, at + off, whole)
             k = Smdl_spanFrame
@@ -110335,17 +111184,20 @@
             } else {
               rawNext = view.getInt16(pv + 2 * (valid + 2), true)
             }
-            now[j] = bone.value[c] + rawNow * bone.scale[c]
-            next[j] = bone.value[c] + rawNext * bone.scale[c]
+            scale = bone.scale[c]
+            angNow = base + rawNow * scale
+            angNext = base + rawNext * scale
           }
           ctl = bone.bonecontroller[c]
           if (ctl !== -1) {
-            now[j] = now[j] + adj[ctl]
-            next[j] = next[j] + adj[ctl]
+            angNow = angNow + adj[ctl]
+            angNext = angNext + adj[ctl]
           }
+          now[j] = angNow
+          next[j] = angNext
         }
         if (StudioVectorCompare(now, next)) {
-          StudioAngleQuaternion(now, q[b])
+          Smdl_AngleQuaternionKept(b, now, q[b])
         } else {
           StudioAngleQuaternion(now, Smdl_quatNow)
           StudioAngleQuaternion(next, Smdl_quatNext)
@@ -110459,6 +111311,8 @@
     ) {
       var count = this.m_pStudioHeader.numbones
       var blend = Smdl_quatBlend
+      var skip = Smdl_skipBones
+      var skipFlag = Smdl_skipFlag
       var keep
       var a
       var z
@@ -110470,6 +111324,9 @@
       }
       keep = 1.0 - s
       for (b = 0; b < count; b++) {
+        if (skip !== null && skip[b] === skipFlag) {
+          continue // JS: a bone whose result is thrown away (Smdl_skipBones)
+        }
         StudioQuaternionSlerp(q1[b], q2[b], s, blend)
         StudioVector4Copy(blend, q1[b])
         a = pos1[b]
@@ -110699,8 +111556,30 @@
     // follow this one (StudioMergeBones).
     CStudioModelRenderer.prototype.StudioSaveBones = function () {
       var hdr = this.m_pStudioHeader
+      var bones
+      var lights
+      var cachedBones
+      var cachedLights
+      var count
       var b
+      var n
       this.m_nCachedBones = hdr.numbones
+      if (this === Smdl_flatOwner && hdr.numbones <= MAXSTUDIOBONES) {
+        // JS: the same numbers, in one loop over the flat views: faster
+        bones = Smdl_flatBones
+        lights = Smdl_flatLights
+        cachedBones = Smdl_flatCachedBones
+        cachedLights = Smdl_flatCachedLights
+        for (b = 0; b < hdr.numbones; b++) {
+          this.m_nCachedBoneNames[b] = hdr.bones[b].name
+        }
+        count = 12 * hdr.numbones
+        for (n = 0; n < count; n++) {
+          cachedBones[n] = bones[n]
+          cachedLights[n] = lights[n]
+        }
+        return
+      }
       for (b = 0; b < hdr.numbones; b++) {
         this.m_nCachedBoneNames[b] = hdr.bones[b].name
         MatrixCopy(this.m_pbonetransform[b], this.m_rgCachedBoneTransform[b])
@@ -113998,6 +114877,12 @@
       var id
       var weapon
       var rec
+      var primary
+      var secondary
+      var idle
+      var reload
+      var aimBonus
+      var pump
       for (id = 0; id < MAX_WEAPONS; id++) {
         rec = records[id]
         weapon = csweap_spawned[id]
@@ -114005,13 +114890,18 @@
           rec.clear()
           continue
         }
+        // JS: each timer is read from the weapon once, run down and kept within
+        // its floor in a local, and stored once: the same values, faster.
+        // The timers are C floats.
+        primary = Q_fround(weapon.m_flNextPrimaryAttack - step)
+        secondary = Q_fround(weapon.m_flNextSecondaryAttack - step)
+        idle = Q_fround(weapon.m_flTimeWeaponIdle - step)
+        reload = Q_fround(weapon.m_flNextReload - step)
+        aimBonus = Q_fround(rec.m_fNextAimBonus - step)
+
         rec.m_iClip = weapon.m_iClip
-        rec.m_flNextPrimaryAttack = weapon.m_flNextPrimaryAttack
-        rec.m_flNextSecondaryAttack = weapon.m_flNextSecondaryAttack
-        rec.m_flTimeWeaponIdle = weapon.m_flTimeWeaponIdle
         rec.m_fInReload = weapon.m_fInReload
         rec.m_fInSpecialReload = weapon.m_fInSpecialReload
-        rec.m_flNextReload = weapon.m_flNextReload
         rec.fuser2 = weapon.m_flStartThrow
         rec.fuser3 = weapon.m_flReleaseThrow
         rec.iuser1 = weapon.m_iSwing
@@ -114019,36 +114909,36 @@
         rec.m_fInZoom = weapon.m_iShotsFired
         rec.m_fAimedDamage = weapon.m_flLastFire
 
-        // The timers are C floats.
-        rec.m_flNextReload = Q_fround(rec.m_flNextReload - step)
-        rec.m_fNextAimBonus = Q_fround(rec.m_fNextAimBonus - step)
-        rec.m_flNextPrimaryAttack = Q_fround(rec.m_flNextPrimaryAttack - step)
-        rec.m_flNextSecondaryAttack = Q_fround(rec.m_flNextSecondaryAttack - step)
-        rec.m_flTimeWeaponIdle = Q_fround(rec.m_flTimeWeaponIdle - step)
-
         // -9999 means no pump; one that runs out starts again at 1.
-        if (rec.m_flPumpTime !== -9999.0) {
-          rec.m_flPumpTime = Q_fround(rec.m_flPumpTime - step)
-          if (rec.m_flPumpTime < -1.0) {
-            rec.m_flPumpTime = 1.0
+        pump = rec.m_flPumpTime
+        if (pump !== -9999.0) {
+          pump = Q_fround(pump - step)
+          if (pump < -1.0) {
+            pump = 1.0
           }
+          rec.m_flPumpTime = pump
         }
 
-        if (rec.m_fNextAimBonus < -1.0) {
-          rec.m_fNextAimBonus = -1.0
+        if (aimBonus < -1.0) {
+          aimBonus = -1.0
         }
-        if (rec.m_flNextPrimaryAttack < -1.0) {
-          rec.m_flNextPrimaryAttack = -1.0
+        if (primary < -1.0) {
+          primary = -1.0
         }
-        if (rec.m_flNextSecondaryAttack < -0.001) {
-          rec.m_flNextSecondaryAttack = floor
+        if (secondary < -0.001) {
+          secondary = floor
         }
-        if (rec.m_flTimeWeaponIdle < -0.001) {
-          rec.m_flTimeWeaponIdle = floor
+        if (idle < -0.001) {
+          idle = floor
         }
-        if (rec.m_flNextReload < -0.001) {
-          rec.m_flNextReload = floor
+        if (reload < -0.001) {
+          reload = floor
         }
+        rec.m_flNextPrimaryAttack = primary
+        rec.m_flNextSecondaryAttack = secondary
+        rec.m_flTimeWeaponIdle = idle
+        rec.m_flNextReload = reload
+        rec.m_fNextAimBonus = aimBonus
       }
     }
 
@@ -127138,6 +128028,16 @@
     // the red, green and blue of hud_color, as parsed
     var HudRedraw_rgb = [0, 0, 0]
 
+    // JS only: the texts of hud_color, con_charset and cl_charset that the
+    // last frame read (null before the first), and what came out of them. The
+    // results depend on those texts alone, so a frame that finds the same texts
+    // keeps them instead of reading the texts again: faster.
+    var HudRedraw_lastColor = null
+    var HudRedraw_lastConCharset = null
+    var HudRedraw_lastCodepage = 0
+    var HudRedraw_lastClCharset = null
+    var HudRedraw_lastAcceptUtf8 = 0
+
     // the zoom written to a demo being recorded: 4 bytes of a float
     function HudRedraw_RecordZoom() {
       var bytes = new Uint8Array(4)
@@ -127239,14 +128139,24 @@
         SPR_DrawAdditive(frame, ScreenWidth() - width, idiv(height, 2), null)
       }
 
-      if (Q_stricmp(con_charset.string, "cp1251") === 0) {
-        g_codepage = 1251
-      } else if (Q_stricmp(con_charset.string, "cp1252") === 0) {
-        g_codepage = 1252
-      } else {
-        g_codepage = 0
+      // JS: each text compared again only when it changed (see above)
+      if (con_charset.string !== HudRedraw_lastConCharset) {
+        HudRedraw_lastConCharset = con_charset.string
+        if (Q_stricmp(con_charset.string, "cp1251") === 0) {
+          HudRedraw_lastCodepage = 1251
+        } else if (Q_stricmp(con_charset.string, "cp1252") === 0) {
+          HudRedraw_lastCodepage = 1252
+        } else {
+          HudRedraw_lastCodepage = 0
+        }
       }
-      g_accept_utf8 = Q_stricmp(cl_charset.string, "utf-8") === 0 ? 1 : 0
+      g_codepage = HudRedraw_lastCodepage
+      if (cl_charset.string !== HudRedraw_lastClCharset) {
+        HudRedraw_lastClCharset = cl_charset.string
+        HudRedraw_lastAcceptUtf8 =
+          Q_stricmp(cl_charset.string, "utf-8") === 0 ? 1 : 0
+      }
+      g_accept_utf8 = HudRedraw_lastAcceptUtf8
 
       return 1
     }
@@ -127255,6 +128165,12 @@
     // 0..255), or yellowish when it does not hold three numbers.
     CHud.prototype.UpdateDefaultHUDColor = function () {
       var rgb = HudRedraw_rgb
+      // JS: the colour stays as it is while the text is the one the last call
+      // read (see above)
+      if (this.hudColorCvar.string === HudRedraw_lastColor) {
+        return
+      }
+      HudRedraw_lastColor = this.hudColorCvar.string
       if (Ammo_ScanInts(this.hudColorCvar.string, 0, rgb) === 3) {
         this.m_iDefaultHUDColor =
           (min(max(rgb[0], 0), 255) << 16) |
@@ -131221,16 +132137,29 @@
       var b0 = b[0]
       var b1 = b[1]
       var b2 = b[2]
+      // JS: the numbers of b read once, not once a row (out is not b): faster
+      var b00 = b0[0]
+      var b01 = b0[1]
+      var b02 = b0[2]
+      var b03 = b0[3]
+      var b10 = b1[0]
+      var b11 = b1[1]
+      var b12 = b1[2]
+      var b13 = b1[3]
+      var b20 = b2[0]
+      var b21 = b2[1]
+      var b22 = b2[2]
+      var b23 = b2[3]
       var ar
       var o
       var r
       for (r = 0; r < 3; r++) {
         ar = a[r]
         o = out[r]
-        o[0] = ar[0] * b0[0] + ar[1] * b1[0] + ar[2] * b2[0]
-        o[1] = ar[0] * b0[1] + ar[1] * b1[1] + ar[2] * b2[1]
-        o[2] = ar[0] * b0[2] + ar[1] * b1[2] + ar[2] * b2[2]
-        o[3] = ar[0] * b0[3] + ar[1] * b1[3] + ar[2] * b2[3] + ar[3]
+        o[0] = ar[0] * b00 + ar[1] * b10 + ar[2] * b20
+        o[1] = ar[0] * b01 + ar[1] * b11 + ar[2] * b21
+        o[2] = ar[0] * b02 + ar[1] * b12 + ar[2] * b22
+        o[3] = ar[0] * b03 + ar[1] * b13 + ar[2] * b23 + ar[3]
       }
     }
 
@@ -152262,11 +153191,13 @@
       if (x === null || x === undefined) {
         return true
       }
+      // JS: OFFSET() and ENT() inlined for an entvars_t and an edict_t (the
+      // same engine call on the same edict, without their type tests): faster
       if (x instanceof entvars_t) {
-        return FNullEnt(OFFSET(x))
+        return FNullEnt(g_engfuncs.pfnEntOffsetOfPEntity(x.pContainingEntity))
       }
       if (x instanceof edict_t) {
-        return x.free || FNullEnt(OFFSET(x))
+        return x.free || FNullEnt(g_engfuncs.pfnEntOffsetOfPEntity(x))
       }
       if (x instanceof EntityHandle) {
         return !x.IsValid() || FNullEnt(OFFSET(x.Get()))
@@ -152280,6 +153211,11 @@
     }
 
     function FStrEq(sz1, sz2) {
+      // JS: two strings are equal only if they are the same string: the order
+      // that Q_strcmp computes for two different ones is not needed: faster
+      if (typeof sz1 === "string" && typeof sz2 === "string") {
+        return sz1 === sz2
+      }
       return Q_strcmp(sz1, sz2) === 0
     }
 
@@ -159969,7 +160905,16 @@
 
       // Look up by sequence name.
       var pseqdesc = pstudiohdr.seqdescs
+      // JS: the label of a sequence (Q_CString) has no NUL, so it matches a
+      // label with no NUL only if it is as long: the labels of other lengths
+      // are skipped without Q_stricmp, which would not match them (the same
+      // first match). The players look up their sequences every frame.
+      var labelLen =
+        typeof label === "string" && label.indexOf("\0") < 0 ? label.length : -1
       for (var i = 0; i < pstudiohdr.numseq; i++) {
+        if (labelLen !== -1 && pseqdesc[i].label.length !== labelLen) {
+          continue
+        }
         if (!Q_stricmp(pseqdesc[i].label, label)) {
           return i
         }
@@ -161230,14 +162175,16 @@
           0
         )
 
+        // JS: !Q_strcmp(name, "...") is name === "...": Q_strcmp gives 0 only
+        // for the same string, and its order is not needed here: faster
         for (i = 0; i < g_pstudiohdr.numbones; i++) {
-          if (!Q_strcmp(pbones[i].name, "Bip01 Spine")) {
+          if (pbones[i].name === "Bip01 Spine") {
             bCopy = false
           } else if (
             // JS: C reads pbones[-1] for a root bone (memory before the bones,
             // which is not "Bip01 Pelvis"); JS tests the parent first.
             pbones[i].parent !== -1 &&
-            !Q_strcmp(pbones[pbones[i].parent].name, "Bip01 Pelvis")
+            pbones[pbones[i].parent].name === "Bip01 Pelvis"
           ) {
             bCopy = true
           }
@@ -234022,6 +234969,28 @@
       for (var iter = 0; iter < TheNavAreaList.length; iter++) {
         var area = TheNavAreaList[iter]
 
+        // JS: an area whose distance in x and y alone is not less than the
+        // closest one so far is skipped. Its closest point has the x and y
+        // of the clamp below, and the sum of the three squares is never less
+        // than the sum of the first two, so it could not be kept. Faster:
+        // this loop visits every area of the map, and most are far.
+        var extent = area.GetExtent()
+        var dx = 0.0
+        var dy = 0.0
+        if (source[0] < extent.lo[0]) {
+          dx = extent.lo[0] - source[0]
+        } else if (source[0] > extent.hi[0]) {
+          dx = extent.hi[0] - source[0]
+        }
+        if (source[1] < extent.lo[1]) {
+          dy = extent.lo[1] - source[1]
+        } else if (source[1] > extent.hi[1]) {
+          dy = extent.hi[1] - source[1]
+        }
+        if (dx * dx + dy * dy >= closeDistSq) {
+          continue
+        }
+
         area.GetClosestPointOnArea(source, areaPos)
 
         VectorSubtract(areaPos, source, delta)
@@ -248017,6 +248986,11 @@
 
       // speak if it is our turn
       var say = this.GetActiveStatement()
+      // JS: GetActiveStatement() changes nothing, so its second call (below in
+      // C++) gives the same statement unless ours was updated or removed in
+      // between: it is called again only then. Faster: each call visits the
+      // statements of every teammate.
+      var friendSay = say
       if (say) {
         // if our statement is active, speak it
         if (say.GetOwner() === this.m_me) {
@@ -248024,13 +248998,14 @@
             // this statement is complete - destroy it
             this.RemoveStatement(say)
           }
+
+          friendSay = this.GetActiveStatement()
         }
       }
 
       // Process active statements.
       // Removed expired statements, re-order statements according to their relavence and importance
       // Remove redundant statements (ie: our teammates already said them)
-      var friendSay = this.GetActiveStatement()
       if (friendSay && friendSay.GetOwner() === this.m_me) {
         friendSay = null
       }
@@ -248137,13 +249112,21 @@
 
     // Return true if we speaking makes sense now
     BotChatterInterface.prototype.ShouldSpeak = function () {
+      // JS: GetFriendsRemaining() counted once: it changes nothing, and nothing
+      // changes between its three calls of C++ (the two below and the one of
+      // GetNearbyFriendCount(), which is Q_min(GetFriendsRemaining(),
+      // m_nearbyFriendCount)). Faster: each call visits every player.
+      var friendsRemaining = this.m_me.GetFriendsRemaining()
+
       // don't talk to non-existent friends
-      if (this.m_me.GetFriendsRemaining() === 0) {
+      if (friendsRemaining === 0) {
         return false
       }
 
       // if everyone is together, no need to tell them what's going on
-      if (this.m_me.GetNearbyFriendCount() === this.m_me.GetFriendsRemaining()) {
+      if (
+        Q_min(friendsRemaining, this.m_me.m_nearbyFriendCount) === friendsRemaining
+      ) {
         return false
       }
 
@@ -251768,6 +252751,13 @@
     }
 
     CCSBot.prototype.GetNearbyEnemyCount = function () {
+      // JS: GetEnemiesRemaining() changes nothing and is never negative, so
+      // with no nearby enemy the minimum is 0 without it. Faster: it visits
+      // every player, and most of the time no enemy is near.
+      if (this.m_nearbyEnemyCount === 0) {
+        return 0
+      }
+
       return Q_min(this.GetEnemiesRemaining(), this.m_nearbyEnemyCount)
     }
 
@@ -251784,6 +252774,11 @@
     }
 
     CCSBot.prototype.GetNearbyFriendCount = function () {
+      // JS: as GetNearbyEnemyCount: with no friend near, 0 without counting
+      if (this.m_nearbyFriendCount === 0) {
+        return 0
+      }
+
       return Q_min(this.GetFriendsRemaining(), this.m_nearbyFriendCount)
     }
 
@@ -253348,6 +254343,11 @@
      *
      */
 
+    // JS: the out parameters of IsGameEventAudible in OnEvent, made once
+    var CCSBot_OnEvent_range = [0.0]
+    var CCSBot_OnEvent_priority = [0]
+    var CCSBot_OnEvent_isHostile = [false]
+
     CCSBot.prototype.OnEvent = function (event, pEntity, pOther) {
       if (pEntity === undefined) {
         pEntity = null
@@ -253671,17 +254671,24 @@
         return
       }
 
-      // JS: the out parameters of IsGameEventAudible are one element arrays.
-      var range = [0.0]
-      var priority = [0]
-      var isHostile = [false]
-
-      if (
-        IsGameEventAudible(event, pEntity, pOther, range, priority, isHostile) ===
-        false
-      ) {
+      // JS: the out parameters of IsGameEventAudible are one element arrays,
+      // made once (it writes range and priority whenever it returns true);
+      // their values are read at once into range and priority, so a nested
+      // event cannot change them. Faster: no arrays made at each event.
+      var audible = IsGameEventAudible(
+        event,
+        pEntity,
+        pOther,
+        CCSBot_OnEvent_range,
+        CCSBot_OnEvent_priority,
+        CCSBot_OnEvent_isHostile
+      )
+      if (audible === false) {
         return
       }
+
+      var range = CCSBot_OnEvent_range[0]
+      var priority = CCSBot_OnEvent_priority[0]
 
       if (event === EVENT_HOSTAGE_USED) {
         if (this.m_iTeam === CT) {
@@ -253690,7 +254697,7 @@
 
         if (
           VecLengthSqr(VecSub(pEntity.pev.origin, this.pev.origin)) >
-          range[0] * range[0]
+          range * range
         ) {
           return
         }
@@ -253712,8 +254719,14 @@
 
       // check if noise is close enough for us to hear
       var newNoisePosition = pPlayer.pev.origin
-      var newNoiseDist = VecLength(VecSub(this.pev.origin, newNoisePosition))
-      if (newNoiseDist < range[0]) {
+      // JS: VecLength(VecSub(...)) with the same sums, without a new vector
+      var noiseDx = this.pev.origin[0] - newNoisePosition[0]
+      var noiseDy = this.pev.origin[1] - newNoisePosition[1]
+      var noiseDz = this.pev.origin[2] - newNoisePosition[2]
+      var newNoiseDist = Math.sqrt(
+        noiseDx * noiseDx + noiseDy * noiseDy + noiseDz * noiseDz
+      )
+      if (newNoiseDist < range) {
         // we heard the sound
         if (
           (this.IsLocalPlayerWatchingMe() && cv_bot_debug.value === 3.0) ||
@@ -253723,9 +254736,9 @@
             "Heard noise (%s from %s, pri %s, time %3.1f)\n",
             event === EVENT_WEAPON_FIRED ? "Weapon fire " : "",
             STRING(pPlayer.pev.netname),
-            priority[0] === PRIORITY_HIGH
+            priority === PRIORITY_HIGH
               ? "HIGH"
-              : priority[0] === PRIORITY_MEDIUM
+              : priority === PRIORITY_MEDIUM
                 ? "MEDIUM"
                 : "LOW",
             gpGlobals.time
@@ -253747,7 +254760,7 @@
           var shortTermMemoryTime = 3.0
           if (gpGlobals.time - this.m_noiseTimestamp < shortTermMemoryTime) {
             // prior noise is more important - ignore new one
-            if (priority[0] < this.m_noisePriority) {
+            if (priority < this.m_noisePriority) {
               return
             }
 
@@ -253777,7 +254790,7 @@
         this.m_noiseArea = noiseArea
 
         // remember noise priority
-        this.m_noisePriority = priority[0]
+        this.m_noisePriority = priority
 
         // randomize noise position in the area a bit - hearing isn't very accurate
         // the closer the noise is, the more accurate our placement
@@ -281699,6 +282712,45 @@
       }
     }
 
+    // JS only: numbits calls of MSG_WriteOneBit(sb, 0) (the unchanged fields of
+    // a delta). When all the bits fit and the buffer has not overflowed, each
+    // call would clear its bit and move on: here the same bits are cleared a
+    // byte at a time, faster. Otherwise the calls are made one by one, for the
+    // same overflow.
+    function MSG_WebWriteZeroBits(sb, numbits) {
+      var data = sb.pData
+      var bit = sb.iCurBit
+      var end = bit + numbits
+      var i
+
+      if (sb.bOverflow || bit < 0 || end > sb.nDataBits) {
+        for (i = 0; i < numbits; i++) {
+          MSG_WriteOneBit(sb, 0)
+        }
+        return
+      }
+
+      // the bits up to the end of the first byte
+      while (bit < end && (bit & 7) !== 0) {
+        data[bit >> 3] = data[bit >> 3] & ~(1 << (bit & 7))
+        bit = bit + 1
+      }
+
+      // the whole bytes
+      while (bit + 8 <= end) {
+        data[bit >> 3] = 0
+        bit = bit + 8
+      }
+
+      // the bits of the last byte
+      while (bit < end) {
+        data[bit >> 3] = data[bit >> 3] & ~(1 << (bit & 7))
+        bit = bit + 1
+      }
+
+      sb.iCurBit = end
+    }
+
     /*
     net_buffer.c - network bitbuffer io functions
     Copyright (C) 2010 Uncle Mike
@@ -284318,13 +285370,18 @@
     // rest of it (kept in memory once touched) several times a frame. A new
     // buffer is all zeros.
     var Netchan_TransmitBits_send_used = 0
+    // JS only: the sizebuf_t send and the array send_from_frag of each call,
+    // made once (no garbage): MSG_Init sets every field of send before it is
+    // used, and send_from_frag gets its two zeros at each use, as C's locals
+    var Netchan_TransmitBits_send = new sizebuf_t()
+    var Netchan_TransmitBits_send_from_frag = [0, 0]
 
     // JS: length is in bits, data a Uint8Array (or null when length is 0)
     function Netchan_TransmitBits(chan, length, data) {
       var send_buf = Netchan_TransmitBits_send_buf
       var send_reliable_fragment
       var send_reliable
-      var send = new sizebuf_t()
+      var send = Netchan_TransmitBits_send
       var i
       var j
       var fRate
@@ -284378,7 +285435,9 @@
         send_frag = false
 
         // will be true if we are active and should let chan->message get some bandwidth
-        send_from_frag = [0, 0]
+        send_from_frag = Netchan_TransmitBits_send_from_frag
+        send_from_frag[0] = 0
+        send_from_frag[1] = 0
         send_from_regular = 0
 
         // if we have data in the waiting list(s) and we have cleared the current queue(s), then
@@ -284698,12 +285757,18 @@
     */
     // JS: the big local buffer of C, made once
     var Netchan_Process_buffer = new Uint8Array(NET_MAX_FRAGMENT)
+    // JS only: the four local arrays of C, made once (no garbage): each call
+    // gives them C's zeros first, and Netchan_Validate only reads them
+    var Netchan_Process_fragid = [0, 0]
+    var Netchan_Process_frag_message = [false, false]
+    var Netchan_Process_frag_offset = [0, 0]
+    var Netchan_Process_frag_length = [0, 0]
 
     function Netchan_Process(chan, msg) {
-      var fragid = [0, 0]
-      var frag_message = [false, false]
-      var frag_offset = [0, 0]
-      var frag_length = [0, 0]
+      var fragid = Netchan_Process_fragid
+      var frag_message = Netchan_Process_frag_message
+      var frag_offset = Netchan_Process_frag_offset
+      var frag_length = Netchan_Process_frag_length
       var cookie_lo
       var cookie_hi
       var sequence
@@ -284724,6 +285789,13 @@
       var oldpos
       var curbit
       var numbitstoremove
+
+      for (i = 0; i < MAX_STREAMS; i++) {
+        fragid[i] = 0
+        frag_message[i] = false
+        frag_offset[i] = 0
+        frag_length[i] = 0
+      }
 
       // get sequence numbers
       MSG_Clear(msg)
@@ -285123,6 +286195,11 @@
       this.funcName = "" // char[32]
       this.userCallback = null // pfnDeltaEncode
       this.bInitialized = false // qboolean
+
+      // JS only: false when no field of the table can be inactive: every field
+      // was made active by Delta_CustomEncode and none was unset since (a new
+      // field starts active; see Delta_CustomEncode)
+      this.webUnset = true
     }
 
     //
@@ -285751,8 +286828,14 @@
       var i
 
       // set all fields is active by default
-      for (i = 0; i < dt.numFields; i++) {
-        dt.pFields[i].bInactive = false
+      // JS: only when one may be inactive (see delta_info_t.webUnset): the
+      // encoders of the game unset a field of a few entities only, so most
+      // calls would set false on fields that are all false already (faster)
+      if (dt.webUnset) {
+        for (i = 0; i < dt.numFields; i++) {
+          dt.pFields[i].bInactive = false
+        }
+        dt.webUnset = false
       }
 
       if (dt.userCallback) {
@@ -287131,11 +288214,9 @@
       // JS: for less garbage, when to holds the values of from (most of the 64
       // slots of each update, see Delta_WebSameWeaponData), each
       // Delta_WriteField would write a 0 bit (unchanged): those bits are
-      // written without comparing the fields
+      // written without comparing the fields, all at once (faster)
       if (from === to || Delta_WebSameWeaponData(from, to)) {
-        for (i = 0; i < dt.numFields; i++) {
-          MSG_WriteOneBit(msg, 0) // unchanged
-        }
+        MSG_WebWriteZeroBits(msg, dt.numFields) // unchanged
       } else {
         for (i = 0; i < dt.numFields; i++) {
           if (Delta_WriteField(msg, dt.pFields[i], from, to, timebase)) {
@@ -287269,11 +288350,9 @@
       // of an entity that did not change: the server's frames share it, see
       // sv_packet_states), each Delta_WriteField would write a 0 bit
       // (unchanged), as every field has the same value in both: those bits are
-      // written without comparing the fields
+      // written without comparing the fields, all at once (faster)
       if (from === to) {
-        for (i = 0; i < dt.numFields; i++) {
-          MSG_WriteOneBit(msg, 0) // unchanged
-        }
+        MSG_WebWriteZeroBits(msg, dt.numFields) // unchanged
       } else {
         for (i = 0; i < dt.numFields; i++) {
           if (Delta_WriteField(msg, dt.pFields[i], from, to, timebase)) {
@@ -287545,6 +288624,7 @@
       for (i = 0; i < dt.numFields; i++) {
         if (!Q_strcmp(dt.pFields[i].name, fieldname)) {
           dt.pFields[i].bInactive = true
+          dt.webUnset = true // JS only: see Delta_CustomEncode
           return
         }
       }
@@ -287568,6 +288648,7 @@
       }
 
       dt.pFields[fieldNumber].bInactive = true
+      dt.webUnset = true // JS only: see Delta_CustomEncode
     }
 
     //### engine/common/mod_local.h.js ############################################
@@ -293663,23 +294744,46 @@
     add entity to renderlist
     ==============
     */
+    // JS: the box of CL_TempEntAddEntity, made once (every temp entity, every
+    // frame); written before it is read, and only read by TriBoxInPVS
+    var CL_TempEntAddEntity_mins = [0.5, 0.5, 0.5]
+    var CL_TempEntAddEntity_maxs = [0.5, 0.5, 0.5]
+
     function CL_TempEntAddEntity(pEntity) {
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
+      var mins = CL_TempEntAddEntity_mins
+      var maxs = CL_TempEntAddEntity_maxs
+      var org
+      var ang
 
       if (!pEntity || !pEntity.model) {
         return 0
       }
 
-      VectorAdd(pEntity.origin, pEntity.model.mins, mins)
-      VectorAdd(pEntity.origin, pEntity.model.maxs, maxs)
+      // JS: VectorAdd and VectorCopy written out (the same sums and copies;
+      // the helpers serve arrays of every kind, slower here)
+      org = pEntity.origin
+      mins[0] = org[0] + pEntity.model.mins[0]
+      mins[1] = org[1] + pEntity.model.mins[1]
+      mins[2] = org[2] + pEntity.model.mins[2]
+      maxs[0] = org[0] + pEntity.model.maxs[0]
+      maxs[1] = org[1] + pEntity.model.maxs[1]
+      maxs[2] = org[2] + pEntity.model.maxs[2]
 
       // g-cont. just use PVS from previous frame
       if (TriBoxInPVS(mins, maxs)) {
-        VectorCopy(pEntity.angles, pEntity.curstate.angles)
-        VectorCopy(pEntity.origin, pEntity.curstate.origin)
-        VectorCopy(pEntity.angles, pEntity.latched.prevangles)
-        VectorCopy(pEntity.origin, pEntity.latched.prevorigin)
+        ang = pEntity.angles
+        pEntity.curstate.angles[0] = ang[0]
+        pEntity.curstate.angles[1] = ang[1]
+        pEntity.curstate.angles[2] = ang[2]
+        pEntity.curstate.origin[0] = org[0]
+        pEntity.curstate.origin[1] = org[1]
+        pEntity.curstate.origin[2] = org[2]
+        pEntity.latched.prevangles[0] = ang[0]
+        pEntity.latched.prevangles[1] = ang[1]
+        pEntity.latched.prevangles[2] = ang[2]
+        pEntity.latched.prevorigin[0] = org[0]
+        pEntity.latched.prevorigin[1] = org[1]
+        pEntity.latched.prevorigin[2] = org[2]
 
         // add to list
         CL_AddVisibleEntity(pEntity, ET_TEMPENTITY)
@@ -296335,9 +297439,20 @@
     these effects will be enable by flag in model header
     ================
     */
+    // JS only: the flags of the effects of CL_AddModelEffects that read the two
+    // origins (every flag of its chain of tests)
+    var CL_AddModelEffects_TRAILS =
+      STUDIO_GIB |
+      STUDIO_ZOMGIB |
+      STUDIO_TRACER |
+      STUDIO_TRACER2 |
+      STUDIO_ROCKET |
+      STUDIO_GRENADE |
+      STUDIO_TRACER3
+
     function CL_AddModelEffects(ent) {
-      var neworigin = [0, 0, 0]
-      var oldorigin = [0, 0, 0]
+      var neworigin = null
+      var oldorigin = null
       var dl
 
       if (!ent.model || ent.player) {
@@ -296349,10 +297464,17 @@
       }
 
       if (cls.demoplayback === DEMO_QUAKE1) {
+        neworigin = [0, 0, 0]
+        oldorigin = [0, 0, 0]
         VectorCopy(ent.baseline.vuser1, oldorigin)
         VectorCopy(ent.origin, ent.baseline.vuser1)
         VectorCopy(ent.origin, neworigin)
-      } else {
+      } else if (FBitSet(ent.model.flags, CL_AddModelEffects_TRAILS)) {
+        // JS: the origins are made and copied only for a model with one of
+        // the effects below, the only code that reads them (this runs for
+        // every visible entity in every frame, and nearly none has one)
+        neworigin = [0, 0, 0]
+        oldorigin = [0, 0, 0]
         VectorCopy(ent.prevstate.origin, oldorigin)
         VectorCopy(ent.curstate.origin, neworigin)
       }
@@ -303863,6 +304985,7 @@
     function CL_DrawString(x, y, s, color, font, flags) {
       var draw_len = 0
       var i = 0
+      var c
 
       if (!font || !font.valid) {
         return 0
@@ -303880,9 +305003,12 @@
 
       flags = SetBits(flags, FONT_DRAW_NOCOLOR | FONT_DRAW_NORENDERMODE)
 
-      // JS: s is walked with the index i (C moves the pointer)
+      // JS: s is walked with the index i (C moves the pointer). The code of
+      // the character is read once, for each test ("\n" is 10, the "^" of a
+      // color string 94): the same tests, faster
       while (i < s.length) {
-        if (s[i] === "\n") {
+        c = s.charCodeAt(i)
+        if (c === 10) {
           i = i + 1
 
           if (i >= s.length) {
@@ -303901,7 +305027,7 @@
           continue
         }
 
-        if (IsColorString(s, i)) {
+        if (c === 94 && IsColorString(s, i)) {
           // don't copy alpha
           if (!FBitSet(flags, FONT_DRAW_FORCECOL)) {
             CL_SetFontColor(font, g_color_table[ColorIndex(s.charCodeAt(i + 1))])
@@ -303913,15 +305039,7 @@
 
         // skip setting rendermode, it was changed for this string already
         draw_len =
-          draw_len +
-          CL_DrawCharacter(
-            x + draw_len,
-            y,
-            s.charCodeAt(i) & 0xff,
-            null,
-            font,
-            flags
-          )
+          draw_len + CL_DrawCharacter(x + draw_len, y, c & 0xff, null, font, flags)
 
         i = i + 1
       }
@@ -303958,6 +305076,7 @@
       var draw_len = 0
       var i = 0
       var number
+      var c
 
       if (!font || !font.valid) {
         return
@@ -303980,7 +305099,10 @@
       }
 
       while (i < s.length) {
-        if (s[i] === "\n") {
+        // JS: the code of the character read once, for each test ("\n" is 10,
+        // "\t" 9, the "^" of a color string 94): the same tests, faster
+        c = s.charCodeAt(i)
+        if (c === 10) {
           // BUG: no check for end string here
           // but high chances somebody's relying on this
           i = i + 1
@@ -303991,21 +305113,21 @@
             }
           }
           continue
-        } else if (s[i] === "\t") {
+        } else if (c === 9) {
           draw_len = draw_len + CL_CalcTabStop(font, 0) // at least return max tabstop
           i = i + 1
           continue
         }
 
-        if (IsColorString(s, i)) {
+        if (c === 94 && IsColorString(s, i)) {
           i = i + 2
           continue
         }
 
         if (FBitSet(flags, FONT_DRAW_UTF8)) {
-          number = Con_UtfProcessChar(s.charCodeAt(i) & 0xff)
+          number = Con_UtfProcessChar(c & 0xff)
         } else {
-          number = s.charCodeAt(i) & 0xff
+          number = c & 0xff
         }
 
         if (number) {
@@ -304123,8 +305245,13 @@
     we don't want interpolate this
     ==================
     */
+    // JS: the local delta of CL_EntityTeleported, made once (it runs for each
+    // player and each entity in each frame, and does not call itself;
+    // VectorSubtract writes it before it is read)
+    var CL_EntityTeleported_delta = [0, 0, 0]
+
     function CL_EntityTeleported(ent) {
-      var delta = [0, 0, 0]
+      var delta = CL_EntityTeleported_delta
 
       VectorSubtract(ent.curstate.origin, ent.prevstate.origin, delta)
 
@@ -308833,7 +309960,9 @@
       var nr
 
       // find a request with specified context
-      for (i = 0; i < ARRAYSIZE(clgame.net_requests); i++) {
+      // JS: the length read directly (ARRAYSIZE, which reads arrays of every
+      // kind, is slower here, every frame)
+      for (i = 0; i < clgame.net_requests.length; i++) {
         nr = clgame.net_requests[i]
 
         if (!nr.pfnFunc) {
@@ -315096,19 +316225,38 @@
     V_GetRefParams
     =============
     */
+    // JS: C's &rvp->fov_x and &rvp->fov_y of V_GetRefParams: one element
+    // arrays made once (every frame); written before they are read
+    var V_GetRefParams_fov_x = [0.5]
+    var V_GetRefParams_fov_y = [0.5]
+
     function V_GetRefParams(fd, rvp) {
-      var fov_x
+      var fov_x = V_GetRefParams_fov_x
       var fov_y
 
+      // JS: the copies of the vectors written out (VectorCopy serves arrays of
+      // every kind, slower here)
       // part1: deniable updates
-      VectorCopy(fd.simvel, cl.simvel)
-      VectorCopy(fd.simorg, cl.simorg)
-      VectorCopy(fd.punchangle, cl.punchangle)
-      VectorCopy(fd.viewheight, cl.viewheight)
+      cl.simvel[0] = fd.simvel[0]
+      cl.simvel[1] = fd.simvel[1]
+      cl.simvel[2] = fd.simvel[2]
+      cl.simorg[0] = fd.simorg[0]
+      cl.simorg[1] = fd.simorg[1]
+      cl.simorg[2] = fd.simorg[2]
+      cl.punchangle[0] = fd.punchangle[0]
+      cl.punchangle[1] = fd.punchangle[1]
+      cl.punchangle[2] = fd.punchangle[2]
+      cl.viewheight[0] = fd.viewheight[0]
+      cl.viewheight[1] = fd.viewheight[1]
+      cl.viewheight[2] = fd.viewheight[2]
 
       // part2: really used updates
-      VectorCopy(fd.crosshairangle, cl.crosshairangle)
-      VectorCopy(fd.cl_viewangles, cl.viewangles)
+      cl.crosshairangle[0] = fd.crosshairangle[0]
+      cl.crosshairangle[1] = fd.crosshairangle[1]
+      cl.crosshairangle[2] = fd.crosshairangle[2]
+      cl.viewangles[0] = fd.cl_viewangles[0]
+      cl.viewangles[1] = fd.cl_viewangles[1]
+      cl.viewangles[2] = fd.cl_viewangles[2]
 
       // setup ref_viewpass
       rvp.viewport[0] = fd.viewport[0]
@@ -315116,8 +316264,12 @@
       rvp.viewport[2] = fd.viewport[2]
       rvp.viewport[3] = fd.viewport[3]
 
-      VectorCopy(fd.vieworg, rvp.vieworigin)
-      VectorCopy(fd.viewangles, rvp.viewangles)
+      rvp.vieworigin[0] = fd.vieworg[0]
+      rvp.vieworigin[1] = fd.vieworg[1]
+      rvp.vieworigin[2] = fd.vieworg[2]
+      rvp.viewangles[0] = fd.viewangles[0]
+      rvp.viewangles[1] = fd.viewangles[1]
+      rvp.viewangles[2] = fd.viewangles[2]
 
       rvp.viewentity = fd.viewentity
 
@@ -315126,13 +316278,14 @@
 
       // first we need to compute FOV and other things that needs for frustum properly work
       // JS: C passes &rvp->fov_x and &rvp->fov_y: one element arrays here
-      fov_x = [rvp.fov_x]
+      fov_x[0] = rvp.fov_x
       rvp.fov_y = V_CalcFov(fov_x, clgame.viewport[2], clgame.viewport[3])
       rvp.fov_x = fov_x[0]
 
       // adjust FOV for widescreen
       if (refState.wideScreen && r_adjust_fov.value) {
-        fov_y = [rvp.fov_y]
+        fov_y = V_GetRefParams_fov_y
+        fov_y[0] = rvp.fov_y
         V_AdjustFov(fov_x, fov_y, clgame.viewport[2], clgame.viewport[3], false)
         rvp.fov_x = fov_x[0]
         rvp.fov_y = fov_y[0]
@@ -315219,6 +316372,10 @@
     // HACKHACK: make ref params static
     // not really critical but allows client.dll to take address of refdef and don't trigger ASan
     var V_RenderView_rp = new ref_params_t()
+    // JS: C's local ref_viewpass_t rvp of V_RenderView, made once (every
+    // frame): V_GetRefParams writes each of its fields before anything reads
+    // it, and the renderer copies it (R_SetupRefParams)
+    var V_RenderView_rvp = new ref_viewpass_t()
 
     /*
     ==================
@@ -315228,7 +316385,7 @@
     */
     function V_RenderView() {
       var rp = V_RenderView_rp
-      var rvp = new ref_viewpass_t()
+      var rvp = V_RenderView_rvp
       var viewnum = 0
 
       if (
@@ -317876,6 +319033,9 @@
     Custom debug messages
     ================
     */
+    // JS: C's int len of Con_DrawDebugLines, a one element array made once
+    var Con_DrawDebugLines_len = [0]
+
     function Con_DrawDebugLines() {
       var notify
       var count = 0
@@ -317883,7 +319043,7 @@
       var defaultX
       var fontTall
       var x
-      var len
+      var len = Con_DrawDebugLines_len
 
       if (!con.curFont || !con.curFont.valid) {
         return 0
@@ -317894,7 +319054,7 @@
 
       for (var i = 0; i < ARRAYSIZE(con.notify); i++) {
         notify = con.notify[i]
-        len = [0]
+        len[0] = 0
 
         if (host.realtime > notify.expire) {
           continue
@@ -320757,10 +321917,12 @@
       w_[0] = w
       h_[0] = h
 
-      r = bound(0, r, 255)
-      g = bound(0, g, 255)
-      b = bound(0, b, 255)
-      a = bound(0, a, 255)
+      // JS: bound( 0, c, 255 ) written out: the same test, faster here than
+      // the helper every module shares
+      r = r >= 0 ? (r < 255 ? r : 255) : 0
+      g = g >= 0 ? (g < 255 ? g : 255) : 0
+      b = b >= 0 ? (b < 255 ? b : 255) : 0
+      a = a >= 0 ? (a < 255 ? a : 255) : 0
 
       SPR_AdjustSize(x_, y_, w_, h_)
 
@@ -321096,9 +322258,20 @@
     returns drawed chachter width (in real screen pixels)
     =============
     */
+    // JS: the colors of pfnDrawCharacter and pfnDrawConsoleString, made once
+    // (each letter of the HUD's messages; CL_DrawCharacter and CL_DrawString
+    // only read them); written before they are read
+    var pfnDrawCharacter_color = [0, 0, 0, 255]
+    var pfnDrawConsoleString_color = [0, 0, 0, 0]
+
     function pfnDrawCharacter(x, y, number, r, g, b) {
-      var color = [r & 0xff, g & 0xff, b & 0xff, 255]
+      var color = pfnDrawCharacter_color
       var flags = FONT_DRAW_HUD
+
+      color[0] = r & 0xff
+      color[1] = g & 0xff
+      color[2] = b & 0xff
+      color[3] = 255
 
       if (hud_utf8.value) {
         flags = flags | FONT_DRAW_UTF8
@@ -321116,7 +322289,7 @@
     */
     function pfnDrawConsoleString(x, y, string) {
       var font = Con_GetFont(con_fontsize.value)
-      var color = [0, 0, 0, 0]
+      var color = pfnDrawConsoleString_color
       Vector4Copy(clgame.ds.textColor, color)
       Vector4Set(clgame.ds.textColor, 255, 255, 255, 255)
 
@@ -322313,16 +323486,29 @@
 
     =============
     */
-    function CL_FillRGBABlend(x, y, w, h, r, g, b, a) {
-      var x_ = [x]
-      var y_ = [y]
-      var w_ = [w]
-      var h_ = [h]
+    // JS: the one element arrays of CL_FillRGBABlend, made once (as those of
+    // CL_FillRGBA). Each is written before it is read.
+    var CL_FillRGBABlend_x = [0]
+    var CL_FillRGBABlend_y = [0]
+    var CL_FillRGBABlend_w = [0]
+    var CL_FillRGBABlend_h = [0]
 
-      r = bound(0, r, 255)
-      g = bound(0, g, 255)
-      b = bound(0, b, 255)
-      a = bound(0, a, 255)
+    function CL_FillRGBABlend(x, y, w, h, r, g, b, a) {
+      var x_ = CL_FillRGBABlend_x
+      var y_ = CL_FillRGBABlend_y
+      var w_ = CL_FillRGBABlend_w
+      var h_ = CL_FillRGBABlend_h
+
+      x_[0] = x
+      y_[0] = y
+      w_[0] = w
+      h_[0] = h
+
+      // JS: bound( 0, c, 255 ) written out (see CL_FillRGBA)
+      r = r >= 0 ? (r < 255 ? r : 255) : 0
+      g = g >= 0 ? (g < 255 ? g : 255) : 0
+      b = b >= 0 ? (b < 255 ? b : 255) : 0
+      a = a >= 0 ? (a < 255 ? a : 255) : 0
 
       SPR_AdjustSize(x_, y_, w_, h_)
 
@@ -325555,16 +326741,26 @@
 
         // note that the local player is special, since he moves locally
         // we use his last predicted postition
+        // JS: the copies written out (VectorCopy serves arrays of every kind,
+        // slower here)
         if (cl.playernum === i) {
-          VectorCopy(state.origin, player.origin)
-          VectorCopy(state.angles, player.angles)
+          player.origin[0] = state.origin[0]
+          player.origin[1] = state.origin[1]
+          player.origin[2] = state.origin[2]
+          player.angles[0] = state.angles[0]
+          player.angles[1] = state.angles[1]
+          player.angles[2] = state.angles[2]
         } else {
           var ent = CL_GetEntityByIndex(i + 1)
 
           CL_ComputePlayerOrigin(ent)
 
-          VectorCopy(ent.origin, player.origin)
-          VectorCopy(ent.angles, player.angles)
+          player.origin[0] = ent.origin[0]
+          player.origin[1] = ent.origin[1]
+          player.origin[2] = ent.origin[2]
+          player.angles[0] = ent.angles[0]
+          player.angles[1] = ent.angles[1]
+          player.angles[2] = ent.angles[2]
         }
       }
     }
@@ -325612,8 +326808,15 @@
       pe.model = null
       pe.studiomodel = null
 
-      VectorCopy(state.mins, pe.mins)
-      VectorCopy(state.maxs, pe.maxs)
+      // JS: the copies of this function are written out (VectorCopy and
+      // Q_copynumbers serve arrays of every kind, slower here): the same
+      // elements, every frame for each entity and player
+      pe.mins[0] = state.mins[0]
+      pe.mins[1] = state.mins[1]
+      pe.mins[2] = state.mins[2]
+      pe.maxs[0] = state.maxs[0]
+      pe.maxs[1] = state.maxs[1]
+      pe.maxs[2] = state.maxs[2]
 
       if (state.solid === SOLID_BBOX) {
         if (mod !== null && FBitSet(mod.flags, STUDIO_TRACE_HITBOX)) {
@@ -325634,8 +326837,12 @@
       }
 
       pe.info = state.number
-      VectorCopy(state.origin, pe.origin)
-      VectorCopy(state.angles, pe.angles)
+      pe.origin[0] = state.origin[0]
+      pe.origin[1] = state.origin[1]
+      pe.origin[2] = state.origin[2]
+      pe.angles[0] = state.angles[0]
+      pe.angles[1] = state.angles[1]
+      pe.angles[2] = state.angles[2]
 
       pe.solid = state.solid
       pe.rendermode = state.rendermode
@@ -325643,9 +326850,14 @@
       pe.frame = state.frame
       pe.sequence = state.sequence
 
-      // JS: Q_copynumbers is Q_copyarray for Arrays of numbers (speed)
-      Q_copynumbers(pe.controller, state.controller)
-      Q_copynumbers(pe.blending, state.blending)
+      // JS: the bytes of controller (4) and blending (2 in physent_t, the
+      // first 2 of the 4 of entity_state_t), as Q_copynumbers copied them
+      pe.controller[0] = state.controller[0]
+      pe.controller[1] = state.controller[1]
+      pe.controller[2] = state.controller[2]
+      pe.controller[3] = state.controller[3]
+      pe.blending[0] = state.blending[0]
+      pe.blending[1] = state.blending[1]
 
       pe.movetype = state.movetype
       pe.takedamage = pe.player ? DAMAGE_YES : DAMAGE_NO
@@ -325663,10 +326875,18 @@
       pe.fuser3 = state.fuser3
       pe.fuser4 = state.fuser4
 
-      VectorCopy(state.vuser1, pe.vuser1)
-      VectorCopy(state.vuser2, pe.vuser2)
-      VectorCopy(state.vuser3, pe.vuser3)
-      VectorCopy(state.vuser4, pe.vuser4)
+      pe.vuser1[0] = state.vuser1[0]
+      pe.vuser1[1] = state.vuser1[1]
+      pe.vuser1[2] = state.vuser1[2]
+      pe.vuser2[0] = state.vuser2[0]
+      pe.vuser2[1] = state.vuser2[1]
+      pe.vuser2[2] = state.vuser2[2]
+      pe.vuser3[0] = state.vuser3[0]
+      pe.vuser3[1] = state.vuser3[1]
+      pe.vuser3[2] = state.vuser3[2]
+      pe.vuser4[0] = state.vuser4[0]
+      pe.vuser4[1] = state.vuser4[1]
+      pe.vuser4[2] = state.vuser4[2]
     }
 
     /*
@@ -325840,8 +327060,13 @@
         clgame.pmove.numphysent = clgame.pmove.numphysent + 1
 
         // some fields needs to be override from cls.predicted_players
-        VectorCopy(player.origin, pe.origin)
-        VectorCopy(player.angles, pe.angles)
+        // JS: the copies written out (see CL_CopyEntityToPhysEnt)
+        pe.origin[0] = player.origin[0]
+        pe.origin[1] = player.origin[1]
+        pe.origin[2] = player.origin[2]
+        pe.angles[0] = player.angles[0]
+        pe.angles[1] = player.angles[1]
+        pe.angles[2] = player.angles[2]
         VectorCopy(host.player_mins[player.usehull], pe.mins)
         VectorCopy(host.player_maxs[player.usehull], pe.maxs)
         pe.movetype = player.movetype
@@ -326262,12 +327487,26 @@
       cd.waterlevel = pmove.waterlevel
       cd.maxspeed = pmove.clientmaxspeed
       cd.deadflag = pmove.deadflag
-      VectorCopy(pmove.velocity, cd.velocity)
-      VectorCopy(pmove.view_ofs, cd.view_ofs)
-      VectorCopy(pmove.origin, ps.origin)
-      VectorCopy(pmove.angles, ps.angles)
-      VectorCopy(pmove.basevelocity, ps.basevelocity)
-      VectorCopy(pmove.punchangle, cd.punchangle)
+      // JS: the copies written out (VectorCopy serves arrays of every kind,
+      // slower here)
+      cd.velocity[0] = pmove.velocity[0]
+      cd.velocity[1] = pmove.velocity[1]
+      cd.velocity[2] = pmove.velocity[2]
+      cd.view_ofs[0] = pmove.view_ofs[0]
+      cd.view_ofs[1] = pmove.view_ofs[1]
+      cd.view_ofs[2] = pmove.view_ofs[2]
+      ps.origin[0] = pmove.origin[0]
+      ps.origin[1] = pmove.origin[1]
+      ps.origin[2] = pmove.origin[2]
+      ps.angles[0] = pmove.angles[0]
+      ps.angles[1] = pmove.angles[1]
+      ps.angles[2] = pmove.angles[2]
+      ps.basevelocity[0] = pmove.basevelocity[0]
+      ps.basevelocity[1] = pmove.basevelocity[1]
+      ps.basevelocity[2] = pmove.basevelocity[2]
+      cd.punchangle[0] = pmove.punchangle[0]
+      cd.punchangle[1] = pmove.punchangle[1]
+      cd.punchangle[2] = pmove.punchangle[2]
       ps.oldbuttons = pmove.cmd.buttons >>> 0
       ps.friction = pmove.friction
       ps.movetype = pmove.movetype
@@ -326284,10 +327523,18 @@
       cd.fuser2 = pmove.fuser2
       cd.fuser3 = pmove.fuser3
       cd.fuser4 = pmove.fuser4
-      VectorCopy(pmove.vuser1, cd.vuser1)
-      VectorCopy(pmove.vuser2, cd.vuser2)
-      VectorCopy(pmove.vuser3, cd.vuser3)
-      VectorCopy(pmove.vuser4, cd.vuser4)
+      cd.vuser1[0] = pmove.vuser1[0]
+      cd.vuser1[1] = pmove.vuser1[1]
+      cd.vuser1[2] = pmove.vuser1[2]
+      cd.vuser2[0] = pmove.vuser2[0]
+      cd.vuser2[1] = pmove.vuser2[1]
+      cd.vuser2[2] = pmove.vuser2[2]
+      cd.vuser3[0] = pmove.vuser3[0]
+      cd.vuser3[1] = pmove.vuser3[1]
+      cd.vuser3[2] = pmove.vuser3[2]
+      cd.vuser4[0] = pmove.vuser4[0]
+      cd.vuser4[1] = pmove.vuser4[1]
+      cd.vuser4[2] = pmove.vuser4[2]
     }
 
     /*
@@ -337802,17 +339049,41 @@
     }
 
     // JS: the macros S_MakeMixMono( x ) ... S_MakeMixStereoLerp( x ) make one
-    // function for 8 and one for 16 bit samples; here each is one function that
-    // takes shift (x - 8: 0 for 8 bit, 8 for 16 bit samples) and the view of the
-    // samples (an Int8Array or an Int16Array from the C pointer). pbuf is the
-    // paint buffer and pofs the index of the first pair to paint.
-    function S_MixMono(pbuf, pofs, volume, data, num_samples, shift) {
+    // function for 8 and one for 16 bit samples. Mono and mono pitch, which mix
+    // nearly every sound, are two functions here too (S_MixMono8, S_MixMono16,
+    // S_MixMonoPitch8, S_MixMonoPitch16): each reads only one kind of typed
+    // array, which V8 makes faster code for. The others are one function that
+    // takes shift (x - 8: 0 for 8 bit, 8 for 16 bit samples). data is the view
+    // of the samples (an Int8Array for 8 bit, an Int16Array for 16 bit, from the
+    // C pointer). pbuf is the paint buffer and pofs the index of the first pair
+    // to paint. The volumes and each sample are read once into locals: the same
+    // values (a typed array read past its end gives undefined both ways).
+    function S_MixMono8(pbuf, pofs, volume, data, num_samples) {
       var i
       var p = pofs * 2
+      var vl = volume[0]
+      var vr = volume[1]
+      var s
 
       for (i = 0; i < num_samples; i++) {
-        pbuf[p] = pbuf[p] + ((data[i] * volume[0]) >> shift)
-        pbuf[p + 1] = pbuf[p + 1] + ((data[i] * volume[1]) >> shift)
+        s = data[i]
+        pbuf[p] = pbuf[p] + ((s * vl) | 0) // JS: >> 0
+        pbuf[p + 1] = pbuf[p + 1] + ((s * vr) | 0)
+        p = p + 2
+      }
+    }
+
+    function S_MixMono16(pbuf, pofs, volume, data, num_samples) {
+      var i
+      var p = pofs * 2
+      var vl = volume[0]
+      var vr = volume[1]
+      var s
+
+      for (i = 0; i < num_samples; i++) {
+        s = data[i]
+        pbuf[p] = pbuf[p] + ((s * vl) >> 8)
+        pbuf[p + 1] = pbuf[p + 1] + ((s * vr) >> 8)
         p = p + 2
       }
     }
@@ -337820,32 +339091,66 @@
     function S_MixStereo(pbuf, pofs, volume, data, num_samples, shift) {
       var i
       var p = pofs * 2
+      var vl = volume[0]
+      var vr = volume[1]
 
       for (i = 0; i < num_samples; i++) {
-        pbuf[p] = pbuf[p] + ((data[i * 2 + 0] * volume[0]) >> shift)
-        pbuf[p + 1] = pbuf[p + 1] + ((data[i * 2 + 1] * volume[1]) >> shift)
+        pbuf[p] = pbuf[p] + ((data[i * 2 + 0] * vl) >> shift)
+        pbuf[p + 1] = pbuf[p + 1] + ((data[i * 2 + 1] * vr) >> shift)
         p = p + 2
       }
     }
 
-    function S_MixMonoPitch(
+    function S_MixMonoPitch8(
       pbuf,
       pofs,
       volume,
       data,
       offset_frac,
       rate_scale,
-      num_samples,
-      shift
+      num_samples
     ) {
       var sample_idx = 0
       var i
       var p = pofs * 2
       var step
+      var vl = volume[0]
+      var vr = volume[1]
+      var s
 
       for (i = 0; i < num_samples; i++) {
-        pbuf[p] = pbuf[p] + ((data[sample_idx] * volume[0]) >> shift)
-        pbuf[p + 1] = pbuf[p + 1] + ((data[sample_idx] * volume[1]) >> shift)
+        s = data[sample_idx]
+        pbuf[p] = pbuf[p] + ((s * vl) | 0) // JS: >> 0
+        pbuf[p + 1] = pbuf[p + 1] + ((s * vr) | 0)
+        p = p + 2
+        offset_frac = offset_frac + rate_scale
+        step = offset_frac | 0
+        sample_idx = sample_idx + step
+        offset_frac = offset_frac - step
+      }
+    }
+
+    function S_MixMonoPitch16(
+      pbuf,
+      pofs,
+      volume,
+      data,
+      offset_frac,
+      rate_scale,
+      num_samples
+    ) {
+      var sample_idx = 0
+      var i
+      var p = pofs * 2
+      var step
+      var vl = volume[0]
+      var vr = volume[1]
+      var s
+
+      for (i = 0; i < num_samples; i++) {
+        s = data[sample_idx]
+        pbuf[p] = pbuf[p] + ((s * vl) >> 8)
+        pbuf[p + 1] = pbuf[p + 1] + ((s * vr) >> 8)
         p = p + 2
         offset_frac = offset_frac + rate_scale
         step = offset_frac | 0
@@ -337868,10 +339173,12 @@
       var i
       var p = pofs * 2
       var step
+      var vl = volume[0]
+      var vr = volume[1]
 
       for (i = 0; i < num_samples; i++) {
-        pbuf[p] = pbuf[p] + ((data[sample_idx + 0] * volume[0]) >> shift)
-        pbuf[p + 1] = pbuf[p + 1] + ((data[sample_idx + 1] * volume[1]) >> shift)
+        pbuf[p] = pbuf[p] + ((data[sample_idx + 0] * vl) >> shift)
+        pbuf[p + 1] = pbuf[p + 1] + ((data[sample_idx + 1] * vr) >> shift)
         p = p + 2
         offset_frac = offset_frac + rate_scale
         step = offset_frac | 0
@@ -337963,7 +339270,11 @@
 
       if (Q_equal(rate_scale, 1.0) && Q_equal(offset_frac, 0.0)) {
         if (channels === 1) {
-          S_MixMono(pbuf, pofs, pvol, buf, num_samples, shift)
+          if (width === 1) {
+            S_MixMono8(pbuf, pofs, pvol, buf, num_samples)
+          } else {
+            S_MixMono16(pbuf, pofs, pvol, buf, num_samples)
+          }
         } else {
           S_MixStereo(pbuf, pofs, pvol, buf, num_samples, shift)
         }
@@ -337993,16 +339304,27 @@
         }
       } else {
         if (channels === 1) {
-          S_MixMonoPitch(
-            pbuf,
-            pofs,
-            pvol,
-            buf,
-            offset_frac,
-            rate_scale,
-            num_samples,
-            shift
-          )
+          if (width === 1) {
+            S_MixMonoPitch8(
+              pbuf,
+              pofs,
+              pvol,
+              buf,
+              offset_frac,
+              rate_scale,
+              num_samples
+            )
+          } else {
+            S_MixMonoPitch16(
+              pbuf,
+              pofs,
+              pvol,
+              buf,
+              offset_frac,
+              rate_scale,
+              num_samples
+            )
+          }
         } else {
           S_MixStereoPitch(
             pbuf,
@@ -338352,6 +339674,10 @@
       var ent
       var pos
       var count
+      var raw // JS only
+      var lv // JS only
+      var rv // JS only
+      var k // JS only
 
       if (cl.paused) {
         return 0
@@ -338388,12 +339714,16 @@
         stop = end < ch.s_rawend ? end : ch.s_rawend
         mask = ch.max_samples - 1
 
-        // JS: p is the index of the value of pbuf[i].left
+        // JS: p is the index of the value of pbuf[i].left; the samples and the
+        // volumes of the channel, and the index of the pair, in locals: faster
         p = 0
+        raw = ch.rawsamples
+        lv = ch.leftvol
+        rv = ch.rightvol
         for (j = snd.paintedtime; j < stop; j++) {
-          pbuf[p] = pbuf[p] + ((ch.rawsamples[(j & mask) * 2] * ch.leftvol) >> 8)
-          pbuf[p + 1] =
-            pbuf[p + 1] + ((ch.rawsamples[(j & mask) * 2 + 1] * ch.rightvol) >> 8)
+          k = (j & mask) * 2
+          pbuf[p] = pbuf[p] + ((raw[k] * lv) >> 8)
+          pbuf[p + 1] = pbuf[p + 1] + ((raw[k + 1] * rv) >> 8)
           p = p + 2
         }
 
@@ -338475,12 +339805,10 @@
       var num_values = (num_samples + 1) * 2
       var i // JS only
 
-      // JS: the two memsets are loops: Q_fill of a part of a typed array makes
+      // JS: the two memsets are one loop: Q_fill of a part of a typed array makes
       // a view and an array of zeros
       for (i = 0; i < num_values; i++) {
         roombuffer[i] = 0
-      }
-      for (i = 0; i < num_values; i++) {
         paintbuffer[i] = 0
       }
     }
@@ -360858,6 +362186,10 @@
       this.mins = [0, 0, 0] // vec3_t
       this.maxs = [0, 0, 0] // vec3_t
       this.topnode = 0 // int: for overflows where each leaf can't be stored individually
+      // JS only: the vis bits of Mod_BoxVisible (or null), and whether a leaf
+      // of the list is visible in them (see Mod_BoxLeafnums)
+      this.visbits = null
+      this.visible = false
     }
 
     // struct dbspmodel_t (engine/common/mod_bmodel.c)
@@ -362373,6 +363705,11 @@
 
           ll.list[ll.count] = leaf.cluster
           ll.count = ll.count + 1
+          // JS only: for Mod_BoxVisible, the walk ends at the first visible
+          // leaf (see Mod_BoxLeafnums)
+          if (ll.visbits !== null && CHECKVISBIT(ll.visbits, leaf.cluster)) {
+            ll.visible = true
+          }
           return
         }
 
@@ -362388,6 +363725,9 @@
             ll.topnode = node.index // JS: node - worldmodel->nodes
           }
           Mod_BoxLeafnums_r(ll, node_child(node, 0, worldmodel))
+          if (ll.visible) {
+            return // JS only: see above
+          }
           node = node_child(node, 1, worldmodel)
         }
       }
@@ -362398,15 +363738,24 @@
     Mod_BoxLeafnums
     ==================
     */
-    // JS: list is an array of ints; topnode a one element array or null
-    function Mod_BoxLeafnums(mins, maxs, list, listsize, topnode) {
+    // JS: C's leaflist_t on the stack of Mod_BoxLeafnums: one, reused (it is
+    // called for each temp entity of each frame, and does not call itself)
+    var Mod_BoxLeafnums_ll = new leaflist_t()
+
+    // JS: list is an array of ints; topnode a one element array or null.
+    // visbits (JS only) is null, or the vis bits of Mod_BoxVisible: the walk
+    // then ends after the first leaf visible in them, the last of the list. The
+    // list is then the start of the one of C, and Mod_BoxVisible, which looks
+    // for the first visible leaf of the list, finds the same one; when no leaf
+    // is visible the list is the whole one of C.
+    function Mod_BoxLeafnums(mins, maxs, list, listsize, topnode, visbits) {
       var ll
 
       if (!worldmodel) {
         return 0
       }
 
-      ll = new leaflist_t()
+      ll = Mod_BoxLeafnums_ll
       VectorCopy(mins, ll.mins)
       VectorCopy(maxs, ll.maxs)
 
@@ -362415,8 +363764,14 @@
       ll.topnode = -1
       ll.list = list
       ll.count = 0
+      ll.visbits = visbits
+      ll.visible = false
 
       Mod_BoxLeafnums_r(ll, worldmodel.nodes[0])
+
+      // JS: the reused struct keeps no arrays of the caller
+      ll.list = null
+      ll.visbits = null
 
       if (topnode) {
         topnode[0] = ll.topnode
@@ -362445,7 +363800,7 @@
         return true
       }
 
-      count = Mod_BoxLeafnums(mins, maxs, leafList, MAX_BOX_LEAFS, null)
+      count = Mod_BoxLeafnums(mins, maxs, leafList, MAX_BOX_LEAFS, null, visbits)
 
       for (i = 0; i < count; i++) {
         if (CHECKVISBIT(visbits, leafList[i])) {
@@ -365485,6 +366840,7 @@
       var j
       var k
       var w
+      var src // JS only
 
       if (!mod.visdata) {
         return
@@ -365552,9 +366908,18 @@
               continue
             }
 
-            // JS: Q_memor( dst, &uncompressed_pvs[rowbytes * index], rowbytes )
-            for (w = 0; w < rowwords; w++) {
-              phswords[dst + w] = phswords[dst + w] | pvswords[rowwords * index + w]
+            // JS: Q_memor( dst, &uncompressed_pvs[rowbytes * index], rowbytes ),
+            // 4 words a turn, then the rest (the same ORs: fewer turns of the
+            // loop, at each map load)
+            src = rowwords * index
+            for (w = 0; w + 4 <= rowwords; w = w + 4) {
+              phswords[dst + w] = phswords[dst + w] | pvswords[src + w]
+              phswords[dst + w + 1] = phswords[dst + w + 1] | pvswords[src + w + 1]
+              phswords[dst + w + 2] = phswords[dst + w + 2] | pvswords[src + w + 2]
+              phswords[dst + w + 3] = phswords[dst + w + 3] | pvswords[src + w + 3]
+            }
+            for (; w < rowwords; w++) {
+              phswords[dst + w] = phswords[dst + w] | pvswords[src + w]
             }
           }
         }
@@ -368227,25 +369592,38 @@
     SetStudioHullPlane
     ====================
     */
+    // JS: the rows of the bone, the normal and the first sum are kept in
+    // locals, and DotProductFabs( pl->normal, size ) is written out: the same
+    // operations in the same order, on the same doubles (the normal is an
+    // Array), without the shared helper, which reads the arrays of all the
+    // port and returns a number object (speed)
     function Mod_SetStudioHullPlane(planenum, bone, axis, offset, size) {
       var pl = studio_planes[planenum]
+      var normal = pl.normal // JS only
+      var bone0 = studio_bones[bone][0] // JS only
+      var bone1 = studio_bones[bone][1] // JS only
+      var bone2 = studio_bones[bone][2] // JS only
+      var dist // JS only
+      var dotfabs // JS only
 
       pl.type = 5
 
-      pl.normal[0] = studio_bones[bone][0][axis]
-      pl.normal[1] = studio_bones[bone][1][axis]
-      pl.normal[2] = studio_bones[bone][2][axis]
+      normal[0] = bone0[axis]
+      normal[1] = bone1[axis]
+      normal[2] = bone2[axis]
 
-      pl.dist =
-        pl.normal[0] * studio_bones[bone][0][3] +
-        pl.normal[1] * studio_bones[bone][1][3] +
-        pl.normal[2] * studio_bones[bone][2][3] +
-        offset
+      dist =
+        normal[0] * bone0[3] + normal[1] * bone1[3] + normal[2] * bone2[3] + offset
+
+      dotfabs =
+        Math.abs(normal[0] * size[0]) +
+        Math.abs(normal[1] * size[1]) +
+        Math.abs(normal[2] * size[2])
 
       if (planenum & 1) {
-        pl.dist = pl.dist - DotProductFabs(pl.normal, size)
+        pl.dist = dist - dotfabs
       } else {
-        pl.dist = pl.dist + DotProductFabs(pl.normal, size)
+        pl.dist = dist + dotfabs
       }
     }
 
@@ -368343,7 +369721,13 @@
       }
 
       // JS: C's for( i = 0, j = 0; ...; i++, j += 6 ): j is i * 6
+      // JS: the hitbox, its bone, bbmin and bbmax are read once (speed)
       for (i = 0; i < mod_studiohdr.numhitboxes; i++) {
+        var pbox // JS only
+        var bone // JS only
+        var bbmin // JS only
+        var bbmax // JS only
+
         j = i * 6
         if (world.version === QBSP2_VERSION) {
           studio_hull[i].clipnodes32 = box_clipnodes32
@@ -368355,14 +369739,19 @@
           continue // CS stuff
         }
 
-        studio_hull_hitgroup[i] = phitbox[i].group
+        pbox = phitbox[i]
+        bone = pbox.bone
+        bbmin = pbox.bbmin
+        bbmax = pbox.bbmax
 
-        Mod_SetStudioHullPlane(j + 0, phitbox[i].bone, 0, phitbox[i].bbmax[0], size)
-        Mod_SetStudioHullPlane(j + 1, phitbox[i].bone, 0, phitbox[i].bbmin[0], size)
-        Mod_SetStudioHullPlane(j + 2, phitbox[i].bone, 1, phitbox[i].bbmax[1], size)
-        Mod_SetStudioHullPlane(j + 3, phitbox[i].bone, 1, phitbox[i].bbmin[1], size)
-        Mod_SetStudioHullPlane(j + 4, phitbox[i].bone, 2, phitbox[i].bbmax[2], size)
-        Mod_SetStudioHullPlane(j + 5, phitbox[i].bone, 2, phitbox[i].bbmin[2], size)
+        studio_hull_hitgroup[i] = pbox.group
+
+        Mod_SetStudioHullPlane(j + 0, bone, 0, bbmax[0], size)
+        Mod_SetStudioHullPlane(j + 1, bone, 0, bbmin[0], size)
+        Mod_SetStudioHullPlane(j + 2, bone, 1, bbmax[1], size)
+        Mod_SetStudioHullPlane(j + 3, bone, 1, bbmin[1], size)
+        Mod_SetStudioHullPlane(j + 4, bone, 2, bbmax[2], size)
+        Mod_SetStudioHullPlane(j + 5, bone, 2, bbmin[2], size)
       }
 
       // tell trace code about hitbox count
@@ -371893,6 +373282,10 @@
     function PM_RecursiveSurfCheck(mod, node, p1, p2) {
       var t1
       var t2
+      var plane // JS only
+      var type // JS only
+      var dist // JS only
+      var normal // JS only
       var side
       var frac
       var mid
@@ -371912,8 +373305,21 @@
           return null
         }
 
-        t1 = PlaneDiff(p1, node.plane)
-        t2 = PlaneDiff(p2, node.plane)
+        // JS: PlaneDiff( p1, node->plane ) and PlaneDiff( p2, node->plane ),
+        // written out with the fields of the plane read once: the same
+        // operations in the same order; faster (PlaneDiff is shared with the
+        // renderer; here its loads have feedback of their own)
+        plane = node.plane
+        type = plane.type
+        dist = plane.dist
+        if (type < 3) {
+          t1 = p1[type] - dist
+          t2 = p2[type] - dist
+        } else {
+          normal = plane.normal
+          t1 = p1[0] * normal[0] + p1[1] * normal[1] + p1[2] * normal[2] - dist
+          t2 = p2[0] * normal[0] + p2[1] * normal[1] + p2[2] * normal[2] - dist
+        }
 
         if (t1 >= -FRAC_EPSILON_pm_surface && t2 >= -FRAC_EPSILON_pm_surface) {
           node = node_child(node, 0, mod)
@@ -371940,7 +373346,11 @@
       mid = PM_RecursiveSurfCheck_mid[depth]
       PM_RecursiveSurfCheck_depth = depth + 1
 
-      VectorLerp(p1, frac, p2, mid)
+      // JS: VectorLerp( p1, frac, p2, mid ), written out: the same operations,
+      // with stores of its own (VectorLerp writes the arrays of all the port)
+      mid[0] = p1[0] + frac * (p2[0] - p1[0])
+      mid[1] = p1[1] + frac * (p2[1] - p1[1])
+      mid[2] = p1[2] + frac * (p2[2] - p1[2])
 
       surf = PM_RecursiveSurfCheck(mod, node_child(node, side, mod), p1, mid)
       if (surf !== null) {
@@ -372364,6 +373774,11 @@
     */
     function PM_HullPointContents(hull, num, p) {
       var plane
+      var nodes // JS only
+      var planes // JS only
+      var type // JS only
+      var normal // JS only
+      var d // JS only
 
       if (!hull || !hull.planes) {
         // fantom bmodels?
@@ -372372,16 +373787,26 @@
 
       // JS: the clipnodes are 3 numbers a node: planenum, children[0],
       // children[1] (see hull_t)
+      // JS: the arrays of the hull are kept in locals, and PlaneDiff( p, plane )
+      // is written out, with the same operations in the same order: faster
+      // (PlaneDiff is shared with the renderer; here its loads have feedback of
+      // their own)
       if (world.version === QBSP2_VERSION) {
-        while (num >= 0) {
-          plane = hull.planes[hull.clipnodes32[num * 3]]
-          num = hull.clipnodes32[num * 3 + (PlaneDiff(p, plane) < 0 ? 2 : 1)]
-        }
+        nodes = hull.clipnodes32
       } else {
-        while (num >= 0) {
-          plane = hull.planes[hull.clipnodes16[num * 3]]
-          num = hull.clipnodes16[num * 3 + (PlaneDiff(p, plane) < 0 ? 2 : 1)]
+        nodes = hull.clipnodes16
+      }
+      planes = hull.planes
+      while (num >= 0) {
+        plane = planes[nodes[num * 3]]
+        type = plane.type
+        if (type < 3) {
+          d = p[type] - plane.dist
+        } else {
+          normal = plane.normal
+          d = p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2] - plane.dist
         }
+        num = nodes[num * 3 + (d < 0 ? 2 : 1)]
       }
       return num
     }
@@ -372400,6 +373825,9 @@
       }
 
       var hull
+      var clip_mins // JS only
+      var player_mins // JS only
+      var origin // JS only
       switch (pmove.usehull) {
         case 1:
           hull = pe.model.hulls[3]
@@ -372416,8 +373844,19 @@
       }
 
       // calculate an offset value to center the origin
-      VectorSubtract(hull.clip_mins, host.player_mins[pmove.usehull], offset)
-      VectorAdd(offset, pe.origin, offset)
+      // JS: VectorSubtract( hull->clip_mins, host.player_mins[pmove->usehull],
+      // offset ) and VectorAdd( offset, pe->origin, offset ), written out: the
+      // same operations in the same order, with stores of their own (the shared
+      // functions write the arrays of all the port)
+      clip_mins = hull.clip_mins
+      player_mins = host.player_mins[pmove.usehull]
+      origin = pe.origin
+      offset[0] = clip_mins[0] - player_mins[0]
+      offset[1] = clip_mins[1] - player_mins[1]
+      offset[2] = clip_mins[2] - player_mins[2]
+      offset[0] = offset[0] + origin[0]
+      offset[1] = offset[1] + origin[1]
+      offset[2] = offset[2] + origin[2]
 
       return hull
     }
@@ -372478,7 +373917,7 @@
     // PM_RecursiveHullCheck_p1 and _p2, and each mid is a Float64Array too. An
     // Array of the port boxes each number written into it, and a fraction passed
     // to the next call is boxed too: about 4 MB a second of garbage with 9 bots.
-    // The recursion reads only these Float64Arrays (PM_WebPlaneDiff,
+    // The recursion reads only these Float64Arrays (PM_WebRecursiveHullCheck,
     // PM_WebHullPointContents), so V8 reads them without boxing. The numbers and
     // the operations are those of C, in the same order.
     var PM_RecursiveHullCheck_mid = [] // vec3_t and its fraction per depth
@@ -372502,62 +373941,61 @@
       return PM_WebRecursiveHullCheck(hull, num, start, stop, trace)
     }
 
-    // JS: C's PlaneDiff macro for the Float64Arrays of PM_WebRecursiveHullCheck,
-    // which no other code gives it (V8 would box what it reads): the same
-    // operations in the same order
-    function PM_WebPlaneDiff(point, plane) {
-      if (plane.type < 3) {
-        return point[plane.type] - plane.dist
-      }
-      return (
-        point[0] * plane.normal[0] +
-        point[1] * plane.normal[1] +
-        point[2] * plane.normal[2] -
-        plane.dist
-      )
-    }
-
-    // JS only: PM_WebPlaneDiff( point, plane ) < 0 ? 1 : 0, for
-    // PM_WebHullPointContents: the same operations in the same order, and no
-    // float returned (a float returned by a call that V8 does not inline is a
-    // new number object)
-    function PM_WebPlaneDiffNegative(point, plane) {
-      var d
-
-      if (plane.type < 3) {
-        d = point[plane.type] - plane.dist
-      } else {
-        d =
-          point[0] * plane.normal[0] +
-          point[1] * plane.normal[1] +
-          point[2] * plane.normal[2] -
-          plane.dist
-      }
-      return d < 0 ? 1 : 0
-    }
-
-    // JS: PM_HullPointContents for the mid of PM_WebRecursiveHullCheck
+    // JS: PM_HullPointContents for the mid of PM_WebRecursiveHullCheck: the
+    // same code on its Float64Arrays, which no other code gives it (V8 would
+    // box what it reads)
     function PM_WebHullPointContents(hull, num, p) {
       var plane
+      var nodes // JS only
+      var planes // JS only
+      var type // JS only
+      var normal // JS only
+      var d // JS only
 
       if (!hull || !hull.planes) {
         // fantom bmodels?
         return CONTENTS_NONE
       }
 
-      // JS: the clipnodes are 3 numbers a node (see PM_HullPointContents)
+      // JS: the clipnodes are 3 numbers a node; the arrays of the hull are kept
+      // in locals, and PlaneDiff( p, plane ) is written out, with the same
+      // operations in the same order (see PM_HullPointContents)
       if (world.version === QBSP2_VERSION) {
-        while (num >= 0) {
-          plane = hull.planes[hull.clipnodes32[num * 3]]
-          num = hull.clipnodes32[num * 3 + 1 + PM_WebPlaneDiffNegative(p, plane)]
-        }
+        nodes = hull.clipnodes32
       } else {
-        while (num >= 0) {
-          plane = hull.planes[hull.clipnodes16[num * 3]]
-          num = hull.clipnodes16[num * 3 + 1 + PM_WebPlaneDiffNegative(p, plane)]
+        nodes = hull.clipnodes16
+      }
+      planes = hull.planes
+      while (num >= 0) {
+        plane = planes[nodes[num * 3]]
+        type = plane.type
+        if (type < 3) {
+          d = p[type] - plane.dist
+        } else {
+          normal = plane.normal
+          d = p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2] - plane.dist
         }
+        num = nodes[num * 3 + (d < 0 ? 2 : 1)]
       }
       return num
+    }
+
+    // JS only: "check for empty" of PM_RecursiveHullCheck, for a num below 0 (a
+    // leaf): it fills the trace as C does there and returns true. Its own
+    // function, so that PM_WebRecursiveHullCheck runs it for a child that is a
+    // leaf instead of calling itself: the same effects, with a call less.
+    function PM_WebHullLeaf(num, trace) {
+      if (num !== CONTENTS_SOLID) {
+        trace.allsolid = false
+        if (num === CONTENTS_EMPTY) {
+          trace.inopen = true
+        } else {
+          trace.inwater = true
+        }
+      } else {
+        trace.startsolid = true
+      }
+      return true // empty
     }
 
     // JS: the body of C's PM_RecursiveHullCheck (see there); p1[3] is p1f and
@@ -372575,49 +374013,68 @@
       var mid
       var depth
       var result
+      var firstclipnode // JS only
+      var lastclipnode // JS only
+      var planes // JS only
+      var type // JS only
+      var dist // JS only
+      var normal // JS only
+      var n0 // JS only
+      var n1 // JS only
+      var n2 // JS only
+      var child // JS only
+
+      // JS: the fields of the hull are kept in locals: nothing in the loop
+      // changes them (Host_Error never returns); faster. node is the Int32Array
+      // of the clipnodes, 3 numbers a node (see PM_HullPointContents).
+      firstclipnode = hull.firstclipnode
+      lastclipnode = hull.lastclipnode
+      planes = hull.planes
+      if (world.version === QBSP2_VERSION) {
+        node = hull.clipnodes32
+      } else {
+        node = hull.clipnodes16
+      }
 
       // loc0:
       for (;;) {
         // check for empty
         if (num < 0) {
-          if (num !== CONTENTS_SOLID) {
-            trace.allsolid = false
-            if (num === CONTENTS_EMPTY) {
-              trace.inopen = true
-            } else {
-              trace.inwater = true
-            }
-          } else {
-            trace.startsolid = true
-          }
-          return true // empty
+          return PM_WebHullLeaf(num, trace) // empty
         }
 
-        if (hull.firstclipnode >= hull.lastclipnode) {
+        if (firstclipnode >= lastclipnode) {
           // empty hull?
           trace.allsolid = false
           trace.inopen = true
           return true
         }
 
-        if (num < hull.firstclipnode || num > hull.lastclipnode) {
+        if (num < firstclipnode || num > lastclipnode) {
           Host_Error("%s: bad node number %i\n", "PM_RecursiveHullCheck", num)
         }
 
         // find the point distances
-        // JS: node is the Int32Array of the clipnodes, 3 numbers a node (see
-        // PM_HullPointContents)
-        if (world.version === QBSP2_VERSION) {
-          node = hull.clipnodes32
-        } else {
-          node = hull.clipnodes16
-        }
         children0 = node[num * 3 + 1]
         children1 = node[num * 3 + 2]
-        plane = hull.planes[node[num * 3]]
+        plane = planes[node[num * 3]]
 
-        t1 = PM_WebPlaneDiff(p1, plane)
-        t2 = PM_WebPlaneDiff(p2, plane)
+        // JS: PlaneDiff( p1, plane ) and PlaneDiff( p2, plane ), written out with
+        // the fields of the plane read once: the same operations in the same
+        // order
+        type = plane.type
+        dist = plane.dist
+        if (type < 3) {
+          t1 = p1[type] - dist
+          t2 = p2[type] - dist
+        } else {
+          normal = plane.normal
+          n0 = normal[0]
+          n1 = normal[1]
+          n2 = normal[2]
+          t1 = p1[0] * n0 + p1[1] * n1 + p1[2] * n2 - dist
+          t2 = p2[0] * n0 + p2[1] * n1 + p2[2] * n2 - dist
+        }
 
         if (t1 >= 0.0 && t2 >= 0.0) {
           num = children0
@@ -372667,26 +374124,32 @@
       mid[3] = midf
 
       // move up to the node
-      if (
-        !PM_WebRecursiveHullCheck(hull, side ? children1 : children0, p1, mid, trace)
-      ) {
+      // JS: a child below 0 is a leaf: PM_WebHullLeaf does here what the call
+      // would do first, and all it would do (it returns true)
+      child = side ? children1 : children0
+      if (child < 0) {
+        PM_WebHullLeaf(child, trace)
+      } else if (!PM_WebRecursiveHullCheck(hull, child, p1, mid, trace)) {
         PM_RecursiveHullCheck_depth = depth
         return false
       }
 
       // this recursion can not be optimized because mid would need to be duplicated on a stack
+      // JS: for a leaf, PM_WebHullPointContents would return the child itself
+      // (planes is not null here), and the call past the node would be
+      // PM_WebHullLeaf's (see above)
+      child = side ? children0 : children1
       if (
-        PM_WebHullPointContents(hull, side ? children0 : children1, mid) !==
-        CONTENTS_SOLID
+        child < 0
+          ? child !== CONTENTS_SOLID
+          : PM_WebHullPointContents(hull, child, mid) !== CONTENTS_SOLID
       ) {
         // go past the node
-        result = PM_WebRecursiveHullCheck(
-          hull,
-          side ? children0 : children1,
-          mid,
-          p2,
-          trace
-        )
+        if (child < 0) {
+          result = PM_WebHullLeaf(child, trace)
+        } else {
+          result = PM_WebRecursiveHullCheck(hull, child, mid, p2, trace)
+        }
         PM_RecursiveHullCheck_depth = depth
         return result
       }
@@ -373295,11 +374758,16 @@
 
     =============
     */
+    // JS: C's local vec3_t test of PM_PointContents, made once (no garbage on
+    // each call): it is written whole before each read, PM_PointContents does
+    // not call itself, and nothing it calls keeps it or calls it
+    var PM_PointContents_test = [0, 0, 0]
+
     function PM_PointContents(pmove, p) {
       var i
       var pe
       var hull
-      var test = [0, 0, 0]
+      var test = PM_PointContents_test
       var matrix
 
       // sanity check
@@ -378186,6 +379654,7 @@
     var SNDDMA_POOL_DELAY = 0.25
 
     var snddma_ctx = null // the AudioContext, made at the first click or key press
+    var snddma_rate = 0 // its sampleRate (JS: fixed for its life, kept here)
     var snddma_gain = null // GainNode the blocks play through
     var snddma_muted = false // all the sound off (SNDDMA_WebToggleSound)
     var snddma_active = false // SNDDMA_Activate
@@ -378206,6 +379675,7 @@
     var snddma_slots = [] // the longest time between two updates in each slot
     var snddma_pool = [] // the AudioBuffers of the last blocks, oldest first
     var snddma_pool_end = [] // the time of the audio clock when each block ends
+    var snddma_pool_length = [] // the length of each of them, in frames
 
     // JS only: makes the audio context. Browsers let a page start audio only
     // after the user clicked or pressed a key in it: the page calls this from
@@ -378230,6 +379700,12 @@
         // eslint-disable-next-line
         console.log("Web Audio: " + e)
         snddma_ctx = null
+      }
+
+      // JS: the rate of a context never changes: kept, so the blocks of each
+      // frame do not ask the browser for it
+      if (snddma_ctx) {
+        snddma_rate = snddma_ctx.sampleRate
       }
     }
 
@@ -378324,7 +379800,7 @@
     // JS only: whether the clock of the audio context counts the frames of the
     // engine, so a frame plays at an exact time of it
     function SNDDMA_Exact() {
-      return snddma_clock === 1 && snddma_ctx.sampleRate === snd.format.speed
+      return snddma_clock === 1 && snddma_rate === snd.format.speed
     }
 
     // JS only: the time of the clock when the engine's frame plays
@@ -378476,7 +379952,9 @@
     // the oldest one of the pool with that length whose block is over, else a
     // new one. Every frame of it is written again (SNDDMA_Submit), and its
     // channel data is asked for again, as a browser may give new arrays once a
-    // node played it.
+    // node played it. The length of each is kept in snddma_pool_length (an
+    // AudioBuffer's length never changes): the search asks the browser nothing
+    // for the blocks of another length.
     function SNDDMA_GetBlock(length) {
       var count = snddma_pool.length
       var now = snddma_ctx.currentTime
@@ -378485,19 +379963,20 @@
       var k
 
       for (i = 0; i < count; i++) {
-        block = snddma_pool[i]
-
         if (
-          block.length === length &&
-          block.sampleRate === snd.format.speed &&
+          snddma_pool_length[i] === length &&
+          snddma_pool[i].sampleRate === snd.format.speed &&
           snddma_pool_end[i] + SNDDMA_POOL_DELAY < now
         ) {
+          block = snddma_pool[i]
           for (k = i; k < count - 1; k++) {
             snddma_pool[k] = snddma_pool[k + 1]
             snddma_pool_end[k] = snddma_pool_end[k + 1]
+            snddma_pool_length[k] = snddma_pool_length[k + 1]
           }
           snddma_pool.length = count - 1
           snddma_pool_end.length = count - 1
+          snddma_pool_length.length = count - 1
           return block
         }
       }
@@ -378505,20 +379984,22 @@
       return snddma_ctx.createBuffer(2, length, snd.format.speed)
     }
 
-    // JS only: the AudioBuffer of a block just started goes to the pool; the
-    // block ends at the time end of the audio clock
-    function SNDDMA_KeepBlock(block, end) {
-      if (block.length > SNDDMA_POOL_LENGTH) {
+    // JS only: the AudioBuffer of a block just started goes to the pool; it has
+    // length frames, and the block ends at the time end of the audio clock
+    function SNDDMA_KeepBlock(block, length, end) {
+      if (length > SNDDMA_POOL_LENGTH) {
         return
       }
 
       if (snddma_pool.length >= SNDDMA_POOL_MAX) {
         snddma_pool.shift()
         snddma_pool_end.shift()
+        snddma_pool_length.shift()
       }
 
       snddma_pool.push(block)
       snddma_pool_end.push(end)
+      snddma_pool_length.push(length)
     }
 
     // JS only: whether the count frames of the DMA buffer from the frame start
@@ -378642,6 +380123,12 @@
       var right
       var source
       var scale
+      var buffer
+      var first
+      var run
+      var lastl
+      var lastr
+      var i
       var j
 
       if (!snd.initialized || !snd.buffer) {
@@ -378699,11 +380186,38 @@
         block = SNDDMA_GetBlock(count + tail)
         left = block.getChannelData(0)
         right = block.getChannelData(1)
+        buffer = snd.buffer
 
-        for (var i = 0; i < count; i++) {
-          j = ((start + i) & mask) << 1
-          left[i] = snd.buffer[j] / 32768.0
-          right[i] = snd.buffer[j + 1] / 32768.0
+        // JS: with a ring of a power of two frames (always, unless
+        // s_samplecount says otherwise), the frames are copied in two runs,
+        // up to the end of the ring and from its start (count is less than
+        // the ring), with no mask for each frame: the same frames, faster
+        if ((mask & (mask + 1)) === 0) {
+          first = start & mask
+          run = mask + 1 - first
+          if (run > count) {
+            run = count
+          }
+
+          j = first << 1
+          for (i = 0; i < run; i++) {
+            left[i] = buffer[j] / 32768.0
+            right[i] = buffer[j + 1] / 32768.0
+            j = j + 2
+          }
+
+          j = 0
+          for (i = run; i < count; i++) {
+            left[i] = buffer[j] / 32768.0
+            right[i] = buffer[j + 1] / 32768.0
+            j = j + 2
+          }
+        } else {
+          for (i = 0; i < count; i++) {
+            j = ((start + i) & mask) << 1
+            left[i] = buffer[j] / 32768.0
+            right[i] = buffer[j + 1] / 32768.0
+          }
         }
 
         // the first block after a gap fades in
@@ -378716,10 +380230,13 @@
         }
 
         // the tail: the last frame fading out
+        // JS: the last frame read once (the loop writes after it)
+        lastl = left[count - 1]
+        lastr = right[count - 1]
         for (i = 0; i < tail; i++) {
           scale = (tail - i) / (tail + 1)
-          left[count + i] = left[count - 1] * scale
-          right[count + i] = right[count - 1] * scale
+          left[count + i] = lastl * scale
+          right[count + i] = lastr * scale
         }
 
         source = snddma_ctx.createBufferSource()
@@ -378741,7 +380258,11 @@
           source.noteOn(when)
         }
 
-        SNDDMA_KeepBlock(block, when + (count + tail) / snd.format.speed)
+        SNDDMA_KeepBlock(
+          block,
+          count + tail,
+          when + (count + tail) / snd.format.speed
+        )
 
         snddma_source = null
         if (tail) {
@@ -378796,6 +380317,7 @@
       snddma_source = null
       snddma_pool = []
       snddma_pool_end = []
+      snddma_pool_length = []
       snd.initialized = false
       snd.buffer = null
     }
@@ -379237,11 +380759,16 @@
       canvas.style.top = "0px"
     }
 
+    // JS only: the size arrays of VID_WebCheckSize, made once: no garbage each
+    // frame
+    var VID_WebCheckSize_dw = [0]
+    var VID_WebCheckSize_dh = [0]
+
     // JS only: follows the size of the element (SDL_WINDOWEVENT_RESIZED of a
     // borderless window), once per frame (Platform_RunEvents)
     function VID_WebCheckSize() {
-      var dw = [0]
-      var dh = [0]
+      var dw = VID_WebCheckSize_dw
+      var dh = VID_WebCheckSize_dh
 
       if (!host.hWnd || !browser_canvas) {
         return
@@ -386877,10 +388404,15 @@
 
     =============
     */
+    // JS: the zero struct nullargs of SV_EmitEvents (C's local, set to zero),
+    // made once: MSG_WriteDeltaEvent only reads it (it was made at each call,
+    // in each frame)
+    var SV_EmitEvents_nullargs = new event_args_t()
+
     function SV_EmitEvents(cl, to, msg) {
       var es
       var info
-      var nullargs = new event_args_t()
+      var nullargs = SV_EmitEvents_nullargs
       var ev_count = 0
       var count
       var ent_index
@@ -387039,6 +388571,8 @@
       var nullwd
       var from_wd
       var to_wd
+      var from_wds // JS only
+      var to_wds // JS only
       var frame
       var clent
 
@@ -387104,13 +388638,22 @@
       ) {
         nullwd = SV_WriteClientdataToMessage_nullwd
 
+        // JS: the weapons of the frame that the delta is from, found once
+        // (MSG_WriteWeaponData changes neither the frames nor the sequence)
+        if (cl.delta_sequence === -1) {
+          from_wds = null
+        } else {
+          from_wds = cl.frames[cl.delta_sequence & SV_UPDATE_MASK()].weapondata
+        }
+        to_wds = frame.weapondata
+
         for (var i = 0; i < MAX_LOCAL_WEAPONS; i++) {
-          if (cl.delta_sequence === -1) {
+          if (from_wds === null) {
             from_wd = nullwd
           } else {
-            from_wd = cl.frames[cl.delta_sequence & SV_UPDATE_MASK()].weapondata[i]
+            from_wd = from_wds[i]
           }
-          to_wd = frame.weapondata[i]
+          to_wd = to_wds[i]
 
           // JS: a slot past the structs made is a zero struct, as nullwd (see
           // LOCAL_WEAPONS_MADE); MSG_WriteWeaponData only reads them
@@ -387182,15 +388725,17 @@
       sv_packet_prev = null
     }
 
-    // JS only: a and b are the same number, +0 and -0 apart (and NaN apart
-    // from itself), or the same value of another type.
-    function SV_SameValue(a, b) {
-      return a === b && (a !== 0 || 1 / a === 1 / b)
-    }
-
+    // JS only: the arrays a and b hold the same values, element by element:
+    // two values are the same when they are ===, and when they are zeros, of
+    // the same sign (+0 and -0 apart; NaN apart from itself).
     function SV_SameValues(a, b) {
+      var x
+      var y
+
       for (var i = 0; i < a.length; i++) {
-        if (!SV_SameValue(a[i], b[i])) {
+        x = a[i]
+        y = b[i]
+        if (x !== y || (x === 0 && 1 / x !== 1 / y)) {
           return false
         }
       }
@@ -387200,71 +388745,127 @@
     // JS only: the entity_state_t a and b hold the same state: every field
     // of the struct (shared/sdk/common_entity_state.js), bit for bit.
     function SV_SameEntityState(a, b) {
+      // JS: the test of SV_SameValues, written out for each field in two
+      // passes: first every field ===, where most states that differ stop,
+      // then the sign of the fields that are zero (+0 and -0 are ===).
+      // Nothing here has an effect, so the result is that of a test field by
+      // field; a helper called for each of the 50 numbers was inlined by V8
+      // only for some of them: faster.
       return (
-        SV_SameValue(a.entityType, b.entityType) &&
-        SV_SameValue(a.number, b.number) &&
-        SV_SameValue(a.msg_time, b.msg_time) &&
-        SV_SameValue(a.messagenum, b.messagenum) &&
+        a.entityType === b.entityType &&
+        a.number === b.number &&
+        a.msg_time === b.msg_time &&
+        a.messagenum === b.messagenum &&
+        a.modelindex === b.modelindex &&
+        a.sequence === b.sequence &&
+        a.frame === b.frame &&
+        a.colormap === b.colormap &&
+        a.skin === b.skin &&
+        a.solid === b.solid &&
+        a.effects === b.effects &&
+        a.scale === b.scale &&
+        a.eflags === b.eflags &&
+        a.rendermode === b.rendermode &&
+        a.renderamt === b.renderamt &&
+        a.rendercolor.r === b.rendercolor.r &&
+        a.rendercolor.g === b.rendercolor.g &&
+        a.rendercolor.b === b.rendercolor.b &&
+        a.renderfx === b.renderfx &&
+        a.movetype === b.movetype &&
+        a.animtime === b.animtime &&
+        a.framerate === b.framerate &&
+        a.body === b.body &&
+        a.aiment === b.aiment &&
+        a.owner === b.owner &&
+        a.friction === b.friction &&
+        a.gravity === b.gravity &&
+        a.team === b.team &&
+        a.playerclass === b.playerclass &&
+        a.health === b.health &&
+        a.spectator === b.spectator &&
+        a.weaponmodel === b.weaponmodel &&
+        a.gaitsequence === b.gaitsequence &&
+        a.usehull === b.usehull &&
+        a.oldbuttons === b.oldbuttons &&
+        a.onground === b.onground &&
+        a.iStepLeft === b.iStepLeft &&
+        a.flFallVelocity === b.flFallVelocity &&
+        a.fov === b.fov &&
+        a.weaponanim === b.weaponanim &&
+        a.impacttime === b.impacttime &&
+        a.starttime === b.starttime &&
+        a.iuser1 === b.iuser1 &&
+        a.iuser2 === b.iuser2 &&
+        a.iuser3 === b.iuser3 &&
+        a.iuser4 === b.iuser4 &&
+        a.fuser1 === b.fuser1 &&
+        a.fuser2 === b.fuser2 &&
+        a.fuser3 === b.fuser3 &&
+        a.fuser4 === b.fuser4 &&
         SV_SameValues(a.origin, b.origin) &&
         SV_SameValues(a.angles, b.angles) &&
-        SV_SameValue(a.modelindex, b.modelindex) &&
-        SV_SameValue(a.sequence, b.sequence) &&
-        SV_SameValue(a.frame, b.frame) &&
-        SV_SameValue(a.colormap, b.colormap) &&
-        SV_SameValue(a.skin, b.skin) &&
-        SV_SameValue(a.solid, b.solid) &&
-        SV_SameValue(a.effects, b.effects) &&
-        SV_SameValue(a.scale, b.scale) &&
-        SV_SameValue(a.eflags, b.eflags) &&
-        SV_SameValue(a.rendermode, b.rendermode) &&
-        SV_SameValue(a.renderamt, b.renderamt) &&
-        SV_SameValue(a.rendercolor.r, b.rendercolor.r) &&
-        SV_SameValue(a.rendercolor.g, b.rendercolor.g) &&
-        SV_SameValue(a.rendercolor.b, b.rendercolor.b) &&
-        SV_SameValue(a.renderfx, b.renderfx) &&
-        SV_SameValue(a.movetype, b.movetype) &&
-        SV_SameValue(a.animtime, b.animtime) &&
-        SV_SameValue(a.framerate, b.framerate) &&
-        SV_SameValue(a.body, b.body) &&
         SV_SameValues(a.controller, b.controller) &&
         SV_SameValues(a.blending, b.blending) &&
         SV_SameValues(a.velocity, b.velocity) &&
         SV_SameValues(a.mins, b.mins) &&
         SV_SameValues(a.maxs, b.maxs) &&
-        SV_SameValue(a.aiment, b.aiment) &&
-        SV_SameValue(a.owner, b.owner) &&
-        SV_SameValue(a.friction, b.friction) &&
-        SV_SameValue(a.gravity, b.gravity) &&
-        SV_SameValue(a.team, b.team) &&
-        SV_SameValue(a.playerclass, b.playerclass) &&
-        SV_SameValue(a.health, b.health) &&
-        SV_SameValue(a.spectator, b.spectator) &&
-        SV_SameValue(a.weaponmodel, b.weaponmodel) &&
-        SV_SameValue(a.gaitsequence, b.gaitsequence) &&
         SV_SameValues(a.basevelocity, b.basevelocity) &&
-        SV_SameValue(a.usehull, b.usehull) &&
-        SV_SameValue(a.oldbuttons, b.oldbuttons) &&
-        SV_SameValue(a.onground, b.onground) &&
-        SV_SameValue(a.iStepLeft, b.iStepLeft) &&
-        SV_SameValue(a.flFallVelocity, b.flFallVelocity) &&
-        SV_SameValue(a.fov, b.fov) &&
-        SV_SameValue(a.weaponanim, b.weaponanim) &&
         SV_SameValues(a.startpos, b.startpos) &&
         SV_SameValues(a.endpos, b.endpos) &&
-        SV_SameValue(a.impacttime, b.impacttime) &&
-        SV_SameValue(a.starttime, b.starttime) &&
-        SV_SameValue(a.iuser1, b.iuser1) &&
-        SV_SameValue(a.iuser2, b.iuser2) &&
-        SV_SameValue(a.iuser3, b.iuser3) &&
-        SV_SameValue(a.iuser4, b.iuser4) &&
-        SV_SameValue(a.fuser1, b.fuser1) &&
-        SV_SameValue(a.fuser2, b.fuser2) &&
-        SV_SameValue(a.fuser3, b.fuser3) &&
-        SV_SameValue(a.fuser4, b.fuser4) &&
         SV_SameValues(a.vuser1, b.vuser1) &&
         SV_SameValues(a.vuser2, b.vuser2) &&
         SV_SameValues(a.vuser3, b.vuser3) &&
-        SV_SameValues(a.vuser4, b.vuser4)
+        SV_SameValues(a.vuser4, b.vuser4) &&
+        (a.entityType !== 0 || 1 / a.entityType === 1 / b.entityType) &&
+        (a.number !== 0 || 1 / a.number === 1 / b.number) &&
+        (a.msg_time !== 0 || 1 / a.msg_time === 1 / b.msg_time) &&
+        (a.messagenum !== 0 || 1 / a.messagenum === 1 / b.messagenum) &&
+        (a.modelindex !== 0 || 1 / a.modelindex === 1 / b.modelindex) &&
+        (a.sequence !== 0 || 1 / a.sequence === 1 / b.sequence) &&
+        (a.frame !== 0 || 1 / a.frame === 1 / b.frame) &&
+        (a.colormap !== 0 || 1 / a.colormap === 1 / b.colormap) &&
+        (a.skin !== 0 || 1 / a.skin === 1 / b.skin) &&
+        (a.solid !== 0 || 1 / a.solid === 1 / b.solid) &&
+        (a.effects !== 0 || 1 / a.effects === 1 / b.effects) &&
+        (a.scale !== 0 || 1 / a.scale === 1 / b.scale) &&
+        (a.eflags !== 0 || 1 / a.eflags === 1 / b.eflags) &&
+        (a.rendermode !== 0 || 1 / a.rendermode === 1 / b.rendermode) &&
+        (a.renderamt !== 0 || 1 / a.renderamt === 1 / b.renderamt) &&
+        (a.rendercolor.r !== 0 || 1 / a.rendercolor.r === 1 / b.rendercolor.r) &&
+        (a.rendercolor.g !== 0 || 1 / a.rendercolor.g === 1 / b.rendercolor.g) &&
+        (a.rendercolor.b !== 0 || 1 / a.rendercolor.b === 1 / b.rendercolor.b) &&
+        (a.renderfx !== 0 || 1 / a.renderfx === 1 / b.renderfx) &&
+        (a.movetype !== 0 || 1 / a.movetype === 1 / b.movetype) &&
+        (a.animtime !== 0 || 1 / a.animtime === 1 / b.animtime) &&
+        (a.framerate !== 0 || 1 / a.framerate === 1 / b.framerate) &&
+        (a.body !== 0 || 1 / a.body === 1 / b.body) &&
+        (a.aiment !== 0 || 1 / a.aiment === 1 / b.aiment) &&
+        (a.owner !== 0 || 1 / a.owner === 1 / b.owner) &&
+        (a.friction !== 0 || 1 / a.friction === 1 / b.friction) &&
+        (a.gravity !== 0 || 1 / a.gravity === 1 / b.gravity) &&
+        (a.team !== 0 || 1 / a.team === 1 / b.team) &&
+        (a.playerclass !== 0 || 1 / a.playerclass === 1 / b.playerclass) &&
+        (a.health !== 0 || 1 / a.health === 1 / b.health) &&
+        (a.spectator !== 0 || 1 / a.spectator === 1 / b.spectator) &&
+        (a.weaponmodel !== 0 || 1 / a.weaponmodel === 1 / b.weaponmodel) &&
+        (a.gaitsequence !== 0 || 1 / a.gaitsequence === 1 / b.gaitsequence) &&
+        (a.usehull !== 0 || 1 / a.usehull === 1 / b.usehull) &&
+        (a.oldbuttons !== 0 || 1 / a.oldbuttons === 1 / b.oldbuttons) &&
+        (a.onground !== 0 || 1 / a.onground === 1 / b.onground) &&
+        (a.iStepLeft !== 0 || 1 / a.iStepLeft === 1 / b.iStepLeft) &&
+        (a.flFallVelocity !== 0 || 1 / a.flFallVelocity === 1 / b.flFallVelocity) &&
+        (a.fov !== 0 || 1 / a.fov === 1 / b.fov) &&
+        (a.weaponanim !== 0 || 1 / a.weaponanim === 1 / b.weaponanim) &&
+        (a.impacttime !== 0 || 1 / a.impacttime === 1 / b.impacttime) &&
+        (a.starttime !== 0 || 1 / a.starttime === 1 / b.starttime) &&
+        (a.iuser1 !== 0 || 1 / a.iuser1 === 1 / b.iuser1) &&
+        (a.iuser2 !== 0 || 1 / a.iuser2 === 1 / b.iuser2) &&
+        (a.iuser3 !== 0 || 1 / a.iuser3 === 1 / b.iuser3) &&
+        (a.iuser4 !== 0 || 1 / a.iuser4 === 1 / b.iuser4) &&
+        (a.fuser1 !== 0 || 1 / a.fuser1 === 1 / b.fuser1) &&
+        (a.fuser2 !== 0 || 1 / a.fuser2 === 1 / b.fuser2) &&
+        (a.fuser3 !== 0 || 1 / a.fuser3 === 1 / b.fuser3) &&
+        (a.fuser4 !== 0 || 1 / a.fuser4 === 1 / b.fuser4)
       )
     }
 
@@ -387395,12 +388996,21 @@
       // to work correctly.  This also catches the error condition
       // of an entity being included twice.
       // JS: qsort of the first num_entities objects (they are scratch objects of
-      // frame_ents, so their places in the array may change)
-      sorted = frame_ents.entities
-        .slice(0, frame_ents.num_entities)
-        .sort(SV_EntityNumbers)
-      for (i = 0; i < frame_ents.num_entities; i++) {
-        frame_ents.entities[i] = sorted[i]
+      // frame_ents, so their places in the array may change). Without portals
+      // the numbers are already in order, each once: then the sort would
+      // change nothing, and it is skipped (no copy of the list a frame).
+      for (i = 1; i < frame_ents.num_entities; i++) {
+        if (frame_ents.entities[i - 1].number >= frame_ents.entities[i].number) {
+          break
+        }
+      }
+      if (i < frame_ents.num_entities) {
+        sorted = frame_ents.entities
+          .slice(0, frame_ents.num_entities)
+          .sort(SV_EntityNumbers)
+        for (i = 0; i < frame_ents.num_entities; i++) {
+          frame_ents.entities[i] = sorted[i]
+        }
       }
 
       // it will break all connected clients, but it takes more than one week to overflow it
@@ -387891,12 +389501,17 @@
           return pEdict // just get access to array
         }
 
-        if (SV_IsValidEdict(pEdict) && pEdict.pvPrivateData) {
+        // JS: SV_IsValidEdict( pEdict ) once for the two tests below: the same
+        // answer, and it prints nothing (pEdict is null or an edict of
+        // svgame.edicts, whose index is in range)
+        var valid = SV_IsValidEdict(pEdict)
+
+        if (valid && pEdict.pvPrivateData) {
           return pEdict
         }
 
         // g-cont: world and clients can be accessed even without private data
-        if (SV_IsValidEdict(pEdict) && player) {
+        if (valid && player) {
           return pEdict
         }
       }
@@ -399762,12 +401377,15 @@
       var i
       var ls
       var ofs
+      // JS: read once: nothing in the loop changes them
+      var lightstyles = sv.lightstyles
+      var frametime = sv.frametime
 
       // run lightstyles animation
       for (i = 0; i < MAX_LIGHTSTYLES; i++) {
-        ls = sv.lightstyles[i]
+        ls = lightstyles[i]
 
-        ls.time = ls.time + sv.frametime
+        ls.time = ls.time + frametime
         ofs = (ls.time * 10) | 0
 
         if (ls.length === 0) {
@@ -399801,7 +401419,10 @@
       for (i = 0; i < svgame.numEntities; i++) {
         ent = SV_EdictNum(i)
 
-        if (!SV_IsValidEdict(ent)) {
+        // JS: SV_IsValidEdict( ent ) without its range check, which always
+        // passes here: ent is svgame.edicts[i], whose index is i, and
+        // svgame.numEntities is at most GI->max_edicts. Faster.
+        if (!ent || ent.free) {
           continue
         }
 
@@ -400922,13 +402543,23 @@
       pmove.runfuncs = false
     }
 
+    // JS: the slot of an entity of a frame in the circular svs.packet_entities
+    // steps by one and wraps at svs.num_client_entities, in place of a % for
+    // each entity: the same slots, as first_entity is never negative (it is
+    // svs.next_client_entities, which only grows or goes back to 0). Faster.
     function SV_FindEntInPack(index, frame) {
       var i
       var state
+      var packet_entities = svs.packet_entities
+      var num_client_entities = svs.num_client_entities
+      var k = frame.first_entity % num_client_entities
 
       for (i = 0; i < frame.num_entities; i++) {
-        state =
-          svs.packet_entities[(frame.first_entity + i) % svs.num_client_entities]
+        state = packet_entities[k]
+        k = k + 1
+        if (k === num_client_entities) {
+          k = 0
+        }
 
         if (state.number === index) {
           return state
@@ -400948,6 +402579,31 @@
       return false
     }
 
+    // JS only: Q_cleararray(svgame.interp, 0) for the entries that need it.
+    // Besides clear and copyFrom, only SV_SetupMoveInterpolant writes the
+    // entries, and each vector it writes there goes with a flag it sets
+    // (active, firstframe, nointerp, moving); clear sets the four flags false
+    // and every vector to 0. So an entry whose four flags are false is already
+    // clear: the same state, without clearing the 32 entries at each command
+    // of the player.
+    function SV_WebClearInterp() {
+      var interp = svgame.interp
+      var lerp
+      var i
+
+      for (i = 0; i < interp.length; i++) {
+        lerp = interp[i]
+        if (lerp.active || lerp.moving || lerp.firstframe || lerp.nointerp) {
+          lerp.clear()
+        }
+      }
+    }
+
+    // JS: curpos and newpos are made once: each is written before it is read
+    // for each entity, and nothing between sets up a move
+    var SV_SetupMoveInterpolant_curpos = [0, 0, 0]
+    var SV_SetupMoveInterpolant_newpos = [0, 0, 0]
+
     function SV_SetupMoveInterpolant(cl) {
       var i
       var j
@@ -400962,10 +402618,13 @@
       var lerp
       var clientnum
       var lerpstate
-      var curpos = [0, 0, 0]
-      var newpos = [0, 0, 0]
+      var curpos = SV_SetupMoveInterpolant_curpos
+      var newpos = SV_SetupMoveInterpolant_newpos
+      var packet_entities // JS only
+      var num_client_entities // JS only
+      var k // JS only
 
-      Q_cleararray(svgame.interp, 0)
+      SV_WebClearInterp()
       sv_pmove_has_update = false
 
       if (!SV_ShouldUnlagForPlayer(cl)) {
@@ -401016,14 +402675,24 @@
 
       frame = frame2 = null
 
+      // JS: the slots of the entities of a frame step by one and wrap, in place
+      // of a % for each entity, as in SV_FindEntInPack: the same slots. Nothing
+      // in the loops below changes svs.packet_entities or its size.
+      packet_entities = svs.packet_entities
+      num_client_entities = svs.num_client_entities
+
       // JS: C's "i++, frame2 = frame" update of the for is at the end of the body
       for (i = 0; i < SV_UPDATE_BACKUP; i++) {
         frame =
           cl.frames[(cl.netchan.outgoing_sequence - (i + 1)) & SV_UPDATE_MASK()]
+        k = frame.first_entity % num_client_entities
 
         for (j = 0; j < frame.num_entities; j++) {
-          state =
-            svs.packet_entities[(frame.first_entity + j) % svs.num_client_entities]
+          state = packet_entities[k]
+          k = k + 1
+          if (k === num_client_entities) {
+            k = 0
+          }
 
           if (state.number < 1 || state.number > svs.maxclients) {
             continue
@@ -401057,7 +402726,7 @@
       }
 
       if (i === SV_UPDATE_BACKUP || finalpush - frame.senttime > 1.0) {
-        Q_cleararray(svgame.interp, 0)
+        SV_WebClearInterp()
         sv_pmove_has_update = false
         return
       }
@@ -401075,9 +402744,14 @@
         }
       }
 
+      k = frame.first_entity % num_client_entities
+
       for (i = 0; i < frame.num_entities; i++) {
-        state =
-          svs.packet_entities[(frame.first_entity + i) % svs.num_client_entities]
+        state = packet_entities[k]
+        k = k + 1
+        if (k === num_client_entities) {
+          k = 0
+        }
 
         if (state.number < 1 || state.number > svs.maxclients) {
           continue
@@ -401874,10 +403548,16 @@
     check clients only
     ====================
     */
+    // JS: traceOrg and traceDir of SV_CheckSphereIntersection, made once (C:
+    // locals; here no garbage): both are written right before they are read,
+    // and nothing between reaches this function again
+    var SV_CheckSphereIntersection_traceOrg = [0, 0, 0]
+    var SV_CheckSphereIntersection_traceDir = [0, 0, 0]
+
     function SV_CheckSphereIntersection(ent, start, end) {
       var sequence
       var radiusSquared
-      var traceDir = [0, 0, 0]
+      var traceDir = SV_CheckSphereIntersection_traceDir
       var pstudiohdr
       var pseqdesc
       var mod
@@ -401901,7 +403581,11 @@
 
       pseqdesc = pstudiohdr.seqdescs[sequence]
 
-      var traceOrg = VecClone(start)
+      var traceOrg = SV_CheckSphereIntersection_traceOrg
+      // JS: VecClone( start ) into the array made once
+      traceOrg[0] = start[0]
+      traceOrg[1] = start[1]
+      traceOrg[2] = start[2]
       VectorSubtract(end, start, traceDir)
       radiusSquared = 0.0
 
@@ -401949,10 +403633,16 @@
     // JS: size is made once: nothing between its write and its reads traces
     var SV_HullForBsp_size = [0, 0, 0]
 
+    // JS: the vector operations are written out, component by component in
+    // the order of the shared functions: VectorSubtract, VectorCopy and
+    // VectorAdd write the arrays of all the port, and V8 makes a number object
+    // for each number they write (once or more for each trace)
     function SV_HullForBsp(ent, mins, maxs, offset) {
       var hull
       var model
       var size = SV_HullForBsp_size
+      var clip_mins // JS only
+      var origin // JS only
 
       if (svgame.physFuncs.SV_HullForBsp !== null) {
         hull = svgame.physFuncs.SV_HullForBsp(ent, mins, maxs, offset)
@@ -401973,7 +403663,10 @@
         )
       }
 
-      VectorSubtract(maxs, mins, size)
+      // JS: VectorSubtract( maxs, mins, size ), written out
+      size[0] = maxs[0] - mins[0]
+      size[1] = maxs[1] - mins[1]
+      size[2] = maxs[2] - mins[2]
 
       // JS: RANDOM_HULL_NULLIZATION is not defined in the C build
       // g-cont: find a better method to detect quake-maps?
@@ -401987,11 +403680,19 @@
           hull = model.hulls[2]
         }
 
-        VectorSubtract(hull.clip_mins, mins, offset)
+        // JS: VectorSubtract( hull->clip_mins, mins, offset ), written out
+        clip_mins = hull.clip_mins
+        offset[0] = clip_mins[0] - mins[0]
+        offset[1] = clip_mins[1] - mins[1]
+        offset[2] = clip_mins[2] - mins[2]
       } else {
         if (size[0] <= 8.0 || ent.v.solid === SOLID_PORTAL) {
           hull = model.hulls[0]
-          VectorCopy(hull.clip_mins, offset)
+          // JS: VectorCopy( hull->clip_mins, offset ), written out
+          clip_mins = hull.clip_mins
+          offset[0] = clip_mins[0]
+          offset[1] = clip_mins[1]
+          offset[2] = clip_mins[2]
         } else {
           if (size[0] <= 36.0) {
             if (size[2] <= 36.0) {
@@ -402003,11 +403704,19 @@
             hull = model.hulls[2]
           }
 
-          VectorSubtract(hull.clip_mins, mins, offset)
+          // JS: VectorSubtract( hull->clip_mins, mins, offset ), written out
+          clip_mins = hull.clip_mins
+          offset[0] = clip_mins[0] - mins[0]
+          offset[1] = clip_mins[1] - mins[1]
+          offset[2] = clip_mins[2] - mins[2]
         }
       }
 
-      VectorAdd(offset, ent.v.origin, offset)
+      // JS: VectorAdd( offset, ent->v.origin, offset ), written out
+      origin = ent.v.origin
+      offset[0] = offset[0] + origin[0]
+      offset[1] = offset[1] + origin[1]
+      offset[2] = offset[2] + origin[2]
 
       return hull
     }
@@ -402045,12 +403754,24 @@
         }
         hull = SV_HullForBsp(ent, mins, maxs, offset)
       } else {
+        var entmins = ent.v.mins // JS only
+        var entmaxs = ent.v.maxs // JS only
+        var origin = ent.v.origin // JS only
+
         // create a temp hull from bounding box sizes
-        VectorSubtract(ent.v.mins, maxs, hullmins)
-        VectorSubtract(ent.v.maxs, mins, hullmaxs)
+        // JS: the VectorSubtract and the VectorCopy are written out (see
+        // SV_HullForBsp)
+        hullmins[0] = entmins[0] - maxs[0]
+        hullmins[1] = entmins[1] - maxs[1]
+        hullmins[2] = entmins[2] - maxs[2]
+        hullmaxs[0] = entmaxs[0] - mins[0]
+        hullmaxs[1] = entmaxs[1] - mins[1]
+        hullmaxs[2] = entmaxs[2] - mins[2]
         hull = SV_HullForBox(hullmins, hullmaxs)
 
-        VectorCopy(ent.v.origin, offset)
+        offset[0] = origin[0]
+        offset[1] = origin[1]
+        offset[2] = origin[2]
       }
 
       return hull
@@ -402431,46 +404152,90 @@
     // JS: headnode is a one element array; it gets the node object (C: its
     // index, node - mod->nodes), which SV_LinkEdict turns into the index only
     // when it needs it (indexOf on the nodes of the world is slow).
+    // JS: the call for the last contacted side is a step of a loop (C calls
+    // itself as the last thing it does), and the box and the limit of leafs
+    // are read once a call (nothing here changes them): fewer calls, the same
+    // nodes in the same order (speed). BOX_ON_PLANE_SIDE, a macro in C, is
+    // written out (the same comparisons; BoxOnPlaneSide for the planes that
+    // are not axial): V8 did not inline the shared function here.
     function SV_FindTouchedLeafs(ent, mod, node, headnode) {
       var sides
+      var absmin = ent.v.absmin // JS only
+      var absmax = ent.v.absmax // JS only
+      var qbsp2 = FBitSet(mod.flags, MODEL_QBSP2) // JS only
+      var maxleafs = MAX_ENT_LEAFS(qbsp2) // JS only
+      var plane // JS only
 
-      if (node.contents === CONTENTS_SOLID) {
-        return
-      }
-
-      // add an efrag if the node is a leaf
-      if (node.contents < 0) {
-        if (ent.num_leafs >= MAX_ENT_LEAFS(FBitSet(mod.flags, MODEL_QBSP2))) {
-          // continue counting leafs,
-          // so we know how many it's overrun
-          ent.num_leafs = MAX_ENT_LEAFS(FBitSet(mod.flags, MODEL_QBSP2)) + 1
-        } else {
-          var leaf = node // JS: (mleaf_t *)node, the same object
-          if (FBitSet(mod.flags, MODEL_QBSP2)) {
-            ent.leafnums32[ent.num_leafs] = leaf.cluster
-          } else {
-            ent.leafnums16[ent.num_leafs] = leaf.cluster
-          }
-          ent.num_leafs = ent.num_leafs + 1
+      while (1) {
+        if (node.contents === CONTENTS_SOLID) {
+          return
         }
-        return
-      }
 
-      // NODE_MIXED
-      sides = BOX_ON_PLANE_SIDE(ent.v.absmin, ent.v.absmax, node.plane)
+        // add an efrag if the node is a leaf
+        if (node.contents < 0) {
+          if (ent.num_leafs >= maxleafs) {
+            // continue counting leafs,
+            // so we know how many it's overrun
+            ent.num_leafs = maxleafs + 1
+          } else {
+            var leaf = node // JS: (mleaf_t *)node, the same object
+            if (qbsp2) {
+              ent.leafnums32[ent.num_leafs] = leaf.cluster
+            } else {
+              ent.leafnums16[ent.num_leafs] = leaf.cluster
+            }
+            ent.num_leafs = ent.num_leafs + 1
+          }
+          return
+        }
 
-      if (sides === 3 && headnode[0] === null) {
-        headnode[0] = node
-      }
+        // NODE_MIXED
+        // JS: BOX_ON_PLANE_SIDE( ent->v.absmin, ent->v.absmax, node->plane ),
+        // written out
+        plane = node.plane
+        if (plane.type < 3) {
+          if (plane.dist <= absmin[plane.type]) {
+            sides = 1
+          } else if (plane.dist >= absmax[plane.type]) {
+            sides = 2
+          } else {
+            sides = 3
+          }
+        } else {
+          sides = BoxOnPlaneSide(absmin, absmax, plane)
+        }
 
-      // recurse down the contacted sides
-      if (sides & 1) {
-        SV_FindTouchedLeafs(ent, mod, node_child(node, 0, mod), headnode)
-      }
-      if (sides & 2) {
-        SV_FindTouchedLeafs(ent, mod, node_child(node, 1, mod), headnode)
+        if (sides === 3 && headnode[0] === null) {
+          headnode[0] = node
+        }
+
+        // recurse down the contacted sides
+        if (sides & 1) {
+          if (sides & 2) {
+            SV_FindTouchedLeafs(ent, mod, node_child(node, 0, mod), headnode)
+            node = node_child(node, 1, mod)
+          } else {
+            node = node_child(node, 0, mod)
+          }
+        } else if (sides & 2) {
+          node = node_child(node, 1, mod)
+        } else {
+          return
+        }
       }
     }
+
+    // JS: the headnode of SV_LinkEdict, a one element array made once: it is
+    // set to null, filled by SV_FindTouchedLeafs and read right after, with no
+    // call between that could link an edict
+    var SV_LinkEdict_headnode = [null]
+
+    // JS: true once an edict has been linked into the portal_edicts of an area
+    // node (only SV_LinkEdict does it, and the game library gets no access to
+    // the nodes: it has no Server_GetPhysicsInterface). Never set back to
+    // false, so it is never stale. While it is false every portal_edicts list
+    // is empty, and SV_ClipToPortals would only walk the nodes (speed).
+    var SV_WebPortalsLinked = false
 
     /*
     ===============
@@ -402501,7 +404266,10 @@
         ent.num_leafs = ent.v.aiment.num_leafs
         ent.headnode = ent.v.aiment.headnode
       } else {
-        var headnode = [null] // JS: C's -1 is null (see SV_FindTouchedLeafs)
+        // JS: C's -1 is null (see SV_FindTouchedLeafs)
+        var headnode = SV_LinkEdict_headnode
+
+        headnode[0] = null
 
         // link to PVS leafs
         ent.num_leafs = 0
@@ -402549,6 +404317,7 @@
         InsertLinkBefore(ent.area, node.trigger_edicts)
       } else if (ent.v.solid === SOLID_PORTAL) {
         InsertLinkBefore(ent.area, node.portal_edicts)
+        SV_WebPortalsLinked = true // JS only
       } else {
         InsertLinkBefore(ent.area, node.solid_edicts)
       }
@@ -402567,85 +404336,103 @@
 
     ===============================================================================
     */
+    // JS: test, offset and matrix of SV_WaterLinks, made once: each is
+    // written before it is read (offset by SV_HullForBsp, test by
+    // VectorSubtract or Matrix4x4_VectorITransform, matrix by
+    // Matrix4x4_CreateFromEntity), and nothing SV_WaterLinks calls in its loop
+    // reaches it again (C: locals of each pass of the loop; here no garbage)
+    var SV_WaterLinks_test = [0, 0, 0]
+    var SV_WaterLinks_offset = [0, 0, 0]
+    var SV_WaterLinks_matrix = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ]
+
     // JS: pCont is a one element array
+    // JS: the call for the side of the node the point is on is a step of a
+    // loop (C calls itself as the last thing it does; a point is never on both
+    // sides): the same nodes in the same order, without the calls (speed)
     function SV_WaterLinks(origin, pCont, node) {
       var l
       var next
 
-      // get water edicts
-      for (l = node.solid_edicts.next; l !== node.solid_edicts; l = next) {
-        var touch
-        var hull
-        var test = [0, 0, 0]
-        var offset = [0, 0, 0]
-        var mod
+      while (1) {
+        // get water edicts
+        for (l = node.solid_edicts.next; l !== node.solid_edicts; l = next) {
+          var touch
+          var hull
+          var test = SV_WaterLinks_test
+          var offset = SV_WaterLinks_offset
+          var mod
 
-        next = l.next
-        touch = EDICT_FROM_AREA(l)
+          next = l.next
+          touch = EDICT_FROM_AREA(l)
 
-        if (touch.v.solid !== SOLID_NOT) {
-          // disabled ?
-          continue
-        }
-
-        if (touch.v.groupinfo) {
-          if (!SV_CheckGroupOp(svs.groupop, touch.v.groupinfo, svs.groupmask)) {
+          if (touch.v.solid !== SOLID_NOT) {
+            // disabled ?
             continue
+          }
+
+          if (touch.v.groupinfo) {
+            if (!SV_CheckGroupOp(svs.groupop, touch.v.groupinfo, svs.groupmask)) {
+              continue
+            }
+          }
+
+          mod = SV_ModelHandle(touch.v.modelindex)
+
+          // only brushes can have special contents
+          if (!mod || mod.type !== mod_brush) {
+            continue
+          }
+
+          if (!BoundsIntersect(origin, origin, touch.v.absmin, touch.v.absmax)) {
+            continue
+          }
+
+          // check water brushes accuracy
+          hull = SV_HullForBsp(touch, vec3_origin, vec3_origin, offset)
+
+          // support for rotational water
+          if (
+            FBitSet(mod.flags, MODEL_HAS_ORIGIN) &&
+            !VectorIsNull(touch.v.angles)
+          ) {
+            var matrix = SV_WaterLinks_matrix
+            Matrix4x4_CreateFromEntity(matrix, touch.v.angles, offset, 1.0)
+            Matrix4x4_VectorITransform(matrix, origin, test)
+          } else {
+            // offset the test point appropriately for this hull.
+            VectorSubtract(origin, offset, test)
+          }
+
+          // test hull for intersection with this model
+          if (
+            PM_HullPointContents(hull, hull.firstclipnode, test) === CONTENTS_EMPTY
+          ) {
+            continue
+          }
+
+          // compare contents ranking
+          if (RankForContents(touch.v.skin) > RankForContents(pCont[0])) {
+            pCont[0] = touch.v.skin // new content has more priority
           }
         }
 
-        mod = SV_ModelHandle(touch.v.modelindex)
-
-        // only brushes can have special contents
-        if (!mod || mod.type !== mod_brush) {
-          continue
+        // recurse down both sides
+        if (node.axis === -1) {
+          return
         }
 
-        if (!BoundsIntersect(origin, origin, touch.v.absmin, touch.v.absmax)) {
-          continue
-        }
-
-        // check water brushes accuracy
-        hull = SV_HullForBsp(touch, vec3_origin, vec3_origin, offset)
-
-        // support for rotational water
-        if (FBitSet(mod.flags, MODEL_HAS_ORIGIN) && !VectorIsNull(touch.v.angles)) {
-          var matrix = [
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-          ]
-          Matrix4x4_CreateFromEntity(matrix, touch.v.angles, offset, 1.0)
-          Matrix4x4_VectorITransform(matrix, origin, test)
+        if (origin[node.axis] > node.dist) {
+          node = node.children[0]
+        } else if (origin[node.axis] < node.dist) {
+          node = node.children[1]
         } else {
-          // offset the test point appropriately for this hull.
-          VectorSubtract(origin, offset, test)
+          return
         }
-
-        // test hull for intersection with this model
-        if (
-          PM_HullPointContents(hull, hull.firstclipnode, test) === CONTENTS_EMPTY
-        ) {
-          continue
-        }
-
-        // compare contents ranking
-        if (RankForContents(touch.v.skin) > RankForContents(pCont[0])) {
-          pCont[0] = touch.v.skin // new content has more priority
-        }
-      }
-
-      // recurse down both sides
-      if (node.axis === -1) {
-        return
-      }
-
-      if (origin[node.axis] > node.dist) {
-        SV_WaterLinks(origin, pCont, node.children[0])
-      }
-      if (origin[node.axis] < node.dist) {
-        SV_WaterLinks(origin, pCont, node.children[1])
       }
     }
 
@@ -402655,8 +404442,12 @@
 
     =============
     */
+    // JS: the cont of SV_TruePointContents, made once: it is written before
+    // it is read, and SV_WaterLinks calls nothing that reaches it again
+    var SV_TruePointContents_cont = [0]
+
     function SV_TruePointContents(p) {
-      var cont = [0]
+      var cont = SV_TruePointContents_cont
 
       // sanity check
       if (!p) {
@@ -402776,7 +404567,9 @@
       }
 
       // JS: Mod_HullForStudio gives an Array of hulls (C's pointer to the first)
-      if (hull instanceof Array) {
+      // JS: Array.isArray, the same answer as instanceof Array here (a hull_t
+      // is not an Array), with no walk of the prototypes (speed)
+      if (Array.isArray(hull)) {
         hulls = hull
         hull = hulls[0]
       }
@@ -403131,15 +404924,19 @@
         }
       }
 
-      mod = SV_ModelHandle(touch.v.modelindex)
+      // JS: the model is looked up only when clip.ignoretrans is set: it is
+      // read only here, and the lookup has no effect (speed)
+      if (clip.ignoretrans) {
+        mod = SV_ModelHandle(touch.v.modelindex)
 
-      if (mod && mod.type === mod_brush && clip.ignoretrans) {
-        // we ignore brushes with rendermode != kRenderNormal and without FL_WORLDBRUSH set
-        if (
-          touch.v.rendermode !== kRenderNormal &&
-          !FBitSet(touch.v.flags, FL_WORLDBRUSH)
-        ) {
-          return true
+        if (mod && mod.type === mod_brush) {
+          // we ignore brushes with rendermode != kRenderNormal and without FL_WORLDBRUSH set
+          if (
+            touch.v.rendermode !== kRenderNormal &&
+            !FBitSet(touch.v.flags, FL_WORLDBRUSH)
+          ) {
+            return true
+          }
         }
       }
 
@@ -403236,33 +405033,40 @@
     Mins and maxs enclose the entire area swept by the move
     ====================
     */
+    // JS: the call for the second side is a step of a loop (C calls itself
+    // as the last thing it does, so a return in it ends this call too): the
+    // same nodes and edicts in the same order, with fewer calls (speed)
     function SV_ClipToLinks(node, clip) {
       var l
       var next
 
-      // touch linked edicts
-      for (l = node.solid_edicts.next; l !== node.solid_edicts; l = next) {
-        var touch
+      while (1) {
+        // touch linked edicts
+        for (l = node.solid_edicts.next; l !== node.solid_edicts; l = next) {
+          var touch
 
-        next = l.next
+          next = l.next
 
-        touch = EDICT_FROM_AREA(l)
+          touch = EDICT_FROM_AREA(l)
 
-        if (!SV_ClipToEntity(touch, clip)) {
-          return // trace.allsoild
+          if (!SV_ClipToEntity(touch, clip)) {
+            return // trace.allsoild
+          }
         }
-      }
 
-      // recurse down both sides
-      if (node.axis === -1) {
-        return
-      }
+        // recurse down both sides
+        if (node.axis === -1) {
+          return
+        }
 
-      if (clip.boxmaxs[node.axis] > node.dist) {
-        SV_ClipToLinks(node.children[0], clip)
-      }
-      if (clip.boxmins[node.axis] < node.dist) {
-        SV_ClipToLinks(node.children[1], clip)
+        if (clip.boxmaxs[node.axis] > node.dist) {
+          SV_ClipToLinks(node.children[0], clip)
+        }
+        if (clip.boxmins[node.axis] < node.dist) {
+          node = node.children[1]
+        } else {
+          return
+        }
       }
     }
 
@@ -403276,6 +405080,12 @@
     function SV_ClipToPortals(node, clip) {
       var l
       var next
+
+      // JS: no edict was ever linked as a portal, so every list is empty and
+      // the walk would find nothing (see SV_WebPortalsLinked)
+      if (!SV_WebPortalsLinked) {
+        return
+      }
 
       // touch linked edicts
       for (l = node.portal_edicts.next; l !== node.portal_edicts; l = next) {

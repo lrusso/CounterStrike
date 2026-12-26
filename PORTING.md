@@ -313,6 +313,18 @@ For new code that runs at the start or at a map load: keep every task of the pag
 - Or make the work faster with the same results, and prove them the same on the real data of the zip.
 - Never hide the work in a microtask or a Promise.
 
+A second round on 2026-12-26 took about 14% off the JavaScript of the deterministic run (12.0–12.3 → 10.2–10.6 s for its 13,948 frames; the median frame 0.7 → 0.6 ms), with the same packets, console, sounds, audio blocks and pixels, the same loads and less garbage (see `AGENTS.md`). Every change has a `// JS:` comment. What it did, and the rules for code that runs every frame:
+
+- The shared helpers (`VectorCopy`, `VectorAdd`, `bound`, `Q_copynumbers`, `Q_copyarray`, `ARRAYSIZE`) get every kind of array, so V8 runs their loads and stores megamorphic, and boxes the doubles they read. Where they run for each entity, vertex or letter of a frame, they are written out, with the same operations in the same order: `CL_CopyEntityToPhysEnt`, `CL_TempEntAddEntity`, `CL_FillRGBA`, the small arrays of the `copyFrom` and `clear` of `entity_state_t`, `latchedvars_t`, `cl_entity_t` and `usercmd_t`, `AddPointToBounds`, the quaternion loops.
+- No new arrays or objects per call where a frame calls a function many times: `CL_AddModelEffects` makes its two origins only for a model with a trail, `Mod_BoxLeafnums` reuses one `leaflist_t`, and the scratch vectors of `R_MarkLights`, `CL_EntityTeleported`, the sky, the sprites and the tracers are made once.
+- Work whose result is known is skipped: `R_StudioSetColorArray` and `R_StudioBuildArrayNormalMesh` without local lights, the bones of a player that its bone setup throws away (the legs in the passes of the upper body's sequence, the rest in the pass of the gait sequence: `Smdl_skipBones`), `SV_ClipToPortals` (the maps have no portals: `SV_WebPortalsLinked`), the clear of the interpolation entries no flag marks (`SV_WebClearInterp`), the reset of a delta field already unset, the sort of entities already in order, `Mod_BoxVisible`'s walk after its first visible leaf, the zero fill of an inflate table that every code fills.
+- The mixer has a loop for each sample size (`S_MixMono8` and `S_MixMono16`, `S_MixMonoPitch8` and `S_MixMonoPitch16`) and computes the stereo volumes once a channel; `SNDDMA_Submit` copies a block in two runs.
+- The WebGL layer (`ref/gl/webgl/`) writes a vertex as 36 bytes through an `Int32Array` view, and sends a state only when it changed: the program, the uniforms `u_texA` and `u_texM`, the parameters, the hints and the capabilities. An upload of up to 32 indices that the index buffer already holds is skipped (`WebGL_SameIndices`). So the WebGL calls are fewer (12% in the deterministic run), with the same pixels; the shaders did not change.
+- Left out: P08's CRC32 and MD5 reading 32-bit words through a `Uint32Array` (each map load took about 50 ms longer). A change of code that runs at a load must be timed, not only proved the same.
+- A texture uploaded again (`glTexImage2D`) while a batch that samples it is still pending, when the upload makes `WebGL_StoreWhite` forget its other levels: the batch is drawn with the filter the texture had, as OpenGL draws a call made before the upload. Before, the filter of the batch was computed again from the forgotten levels, which drew it without mipmaps. The game never does this.
+
+Then 20 agents checked each change, its old function against the new one in Node and base against base plus the patch in Chrome: the same results, nothing slower (see `AGENTS.md`).
+
 ## Memory
 
 At the end of 2026-12-22 the memory of the port was made smaller, with the same results and the same speed. On a Mac M4 Pro, de_dust2 with 9 bots:
