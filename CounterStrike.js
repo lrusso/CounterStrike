@@ -2,6 +2,24 @@
 // OpenGL renderer), cs16-client, ReGameDLL_CS (with the bots) and mainui_cpp,
 // translated from C and C++. See AGENTS.md and PORTING.md.
 //
+// A combined work under several licenses (see LICENSE.TXT and
+// LICENSE-OTHERS.TXT); each section keeps the notice of its C file:
+// - xash3d-fwgs and mainui_cpp: the GNU General Public License, version 3 or
+//   later (some of their files: version 2 or later, or the public domain);
+// - cs16-client: the GPL, version 2 or later, with an exception to link it
+//   with Valve's engine and games;
+// - ReGameDLL_CS: the MIT license (its files still carry its earlier notice,
+//   the GPL, version 2 or later, with the same exception);
+// - miniutl: a BSD license;
+// - the code of the Half-Life 1 SDK (most of client/, and the headers of
+//   shared/sdk/ that carry Valve's notice): Valve's license, which allows only
+//   free, non-commercial use with Valve's games. Those terms are not compatible
+//   with the GPL, which allows no further restrictions.
+// So this file may only be given free of charge, for non-commercial use. It
+// holds no game data: it runs with the player's own copy of the game. The
+// port's own code (the "JS only" sections) is under the GPL, version 3 or
+// later.
+//
 // One section per C/C++ file, in the order they load. Each section starts
 // with a line "//### <path> ###...": the path of its C file under the folder
 // of its module (a .h.js section holds a header). Comments and the docs name a
@@ -1469,6 +1487,43 @@
   }
 
   //### shared/sdk/enums.js #####################################################
+  // The headers of xash3d-fwgs these come from carry these notices. Those of the
+  // Half-Life SDK (common/const.h, common/ivoicetweak.h, common/triangleapi.h,
+  // engine/custom.h, engine/eiface.h, engine/sprite.h) carry this notice:
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+  // The others are:
+  // - under the GNU General Public License, version 3 or later (see LICENSE.TXT):
+  //   common/bspfile.h: Copyright (C) 2010 Uncle Mike.
+  //   common/com_image.h: Copyright (C) 2007 Uncle Mike.
+  //   common/com_model.h: Copyright (C) 2010 Uncle Mike.
+  //   common/gameinfo.h: Copyright (C) 2010 Uncle Mike.
+  //   common/render_api.h: Copyright (C) 2011 Uncle Mike.
+  //   engine/ref_api.h: Copyright (C) 2019 a1batross.
+  // - under the GNU General Public License, version 2 or later (see LICENSE.TXT):
+  //   common/cvardef.h: Copyright (C) 1997-2001 Id Software, Inc.; Copyright (C)
+  //     2024 Alibek Omarov.
+  //   common/netadr.h: Copyright (C) 1997-2001 Id Software, Inc.
+  //   common/synctype.h: Copyright (C) 1996-1997 Id Software, Inc.; Copyright (C)
+  //     2023 Alibek Omarov.
+  // - in the public domain:
+  //   engine/cursor_type.h: Copyright (C) 2022 FWGS Team.
+  //   engine/key_modifiers.h: Copyright (C) 2022 FWGS Team.
+  // - with no notice of their own, from xash3d-fwgs (see LICENSE.TXT):
+  //   common/xash3d_types.h.
+
   // Generated from the enums of the shared headers of xash3d-fwgs.
 
   // common/bspfile.h
@@ -1976,6 +2031,51 @@
   var SPR_CULL_NONE = 1
 
   //### shared/sdk/defs.js ######################################################
+  // The headers of xash3d-fwgs these come from carry these notices. Those of the
+  // Half-Life SDK (common/beamdef.h, common/cl_entity.h, common/const.h,
+  // common/entity_state.h, common/entity_types.h, common/event_api.h,
+  // common/event_args.h, common/event_flags.h, common/net_api.h, common/qfont.h,
+  // common/r_efx.h, common/r_studioint.h, common/ref_params.h,
+  // common/studio_event.h, common/triangleapi.h, common/wadfile.h, engine/alias.h,
+  // engine/cdll_int.h, engine/custom.h, engine/customentity.h, engine/edict.h,
+  // engine/eiface.h, engine/shake.h, engine/sprite.h, engine/studio.h,
+  // pm_shared/pm_defs.h, pm_shared/pm_info.h) carry this notice:
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+  // The others are:
+  // - under the GNU General Public License, version 3 or later (see LICENSE.TXT):
+  //   common/bspfile.h: Copyright (C) 2010 Uncle Mike.
+  //   common/com_image.h: Copyright (C) 2007 Uncle Mike.
+  //   common/com_model.h: Copyright (C) 2010 Uncle Mike.
+  //   common/enginefeatures.h: Copyright (C) 2012 Uncle Mike.
+  //   common/gameinfo.h: Copyright (C) 2010 Uncle Mike.
+  //   common/render_api.h: Copyright (C) 2011 Uncle Mike.
+  //   engine/menu_int.h: Copyright (C) 2010 Uncle Mike.
+  //   engine/physint.h: Copyright (C) 2011 Uncle Mike.
+  //   engine/ref_api.h: Copyright (C) 2019 a1batross.
+  //   public/xash3d_mathlib.h: Copyright (C) 2007 Uncle Mike.
+  // - under the GNU General Public License, version 2 or later (see LICENSE.TXT):
+  //   common/netadr.h: Copyright (C) 1997-2001 Id Software, Inc.
+  //   engine/keydefs.h: Copyright (C) 1997-2001 Id Software, Inc.
+  // - in the public domain:
+  //   common/sound_api.h: Copyright (C) 2026 Xash3D FWGS Developers.
+  //   engine/mobility_int.h: Copyright (C) 2015 a1batross.
+  //   engine/vgui_api.h: Copyright (C) 2015 Mittorn.
+  // - with no notice of their own, from xash3d-fwgs (see LICENSE.TXT):
+  //   common/xash3d_types.h.
+
   // Generated from the #define constants of the shared headers of xash3d-fwgs
   // (common/, engine/*.h, pm_shared/, public/xash3d_mathlib.h): the ones that
   // are numbers, strings, or expressions of other constants. A constant that
@@ -9460,6 +9560,21 @@
   }
 
   //### shared/sdk/com_model_inline.js ##########################################
+  /*
+  com_model.h - cient model structures
+  Copyright (C) 2010 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // The access functions at the end of common/com_model.h (xash3d-fwgs).
   //
   // JS: the port never packs the nodes of a QBSP2 map into the bit fields of
@@ -9486,6 +9601,21 @@
   }
 
   //### shared/sdk/common_beamdef.js ############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/beamdef.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct BEAM (common/beamdef.h)
@@ -9584,6 +9714,21 @@
   }
 
   //### shared/sdk/common_bspfile.js ############################################
+  /*
+  bspfile.h - BSP format included q1, hl1 support
+  Copyright (C) 2010 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/bspfile.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct dlump_t (common/bspfile.h)
@@ -10047,6 +10192,21 @@
   }
 
   //### shared/sdk/common_cl_entity.js ##########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/cl_entity.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct efrag_t (common/cl_entity.h)
@@ -10305,6 +10465,21 @@
   }
 
   //### shared/sdk/common_com_image.js ##########################################
+  /*
+  com_image.h - image definitions common between client and server
+  Copyright (C) 2007 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/com_image.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct bpc_desc_t (common/com_image.h)
@@ -10375,6 +10550,21 @@
   }
 
   //### shared/sdk/common_com_model.js ##########################################
+  /*
+  com_model.h - cient model structures
+  Copyright (C) 2010 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/com_model.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct mvertex_t (common/com_model.h)
@@ -11433,6 +11623,21 @@
   }
 
   //### shared/sdk/common_con_nprint.js #########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/con_nprint.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct con_nprint_t (common/con_nprint.h)
@@ -11453,6 +11658,21 @@
   }
 
   //### shared/sdk/common_const.js ##############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/const.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct color24 (common/const.h)
@@ -11550,6 +11770,27 @@
   }
 
   //### shared/sdk/common_cvardef.js ############################################
+  /*
+  cvardef.h - quake cvar definition
+  Copyright (C) 1997-2001 Id Software, Inc.
+  Copyright (C) 2024 Alibek Omarov
+
+  This program is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License
+  as published by the Free Software Foundation; either version 2
+  of the License, or (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  See the GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+  */
+
   // Generated from the structs of common/cvardef.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct cvar_t (common/cvardef.h)
@@ -11576,6 +11817,21 @@
   }
 
   //### shared/sdk/common_demo_api.js ###########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/demo_api.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct demo_api_t (common/demo_api.h)
@@ -11599,6 +11855,21 @@
   }
 
   //### shared/sdk/common_entity_state.js #######################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/entity_state.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct entity_state_t (common/entity_state.h)
@@ -12035,6 +12306,21 @@
   }
 
   //### shared/sdk/common_event_api.js ##########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/event_api.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct event_api_t (common/event_api.h)
@@ -12139,6 +12425,21 @@
   }
 
   //### shared/sdk/common_event_args.js #########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/event_args.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct event_args_t (common/event_args.h)
@@ -12186,6 +12487,21 @@
   }
 
   //### shared/sdk/common_gameinfo.js ###########################################
+  /*
+  gameinfo.h - current game info
+  Copyright (C) 2010 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/gameinfo.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct GAMEINFO (common/gameinfo.h)
@@ -12286,6 +12602,21 @@
   }
 
   //### shared/sdk/common_ivoicetweak.js ########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/ivoicetweak.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct IVoiceTweak (common/ivoicetweak.h)
@@ -12309,6 +12640,21 @@
   }
 
   //### shared/sdk/common_lightstyle.js #########################################
+  /*
+  lightstyle.h - lighstyle description
+  Copyright (C) 2011 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/lightstyle.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct lightstyle_t (common/lightstyle.h)
@@ -12348,6 +12694,21 @@
   }
 
   //### shared/sdk/common_net_api.js ############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/net_api.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct net_adrlist_t (common/net_api.h)
@@ -12461,6 +12822,26 @@
   }
 
   //### shared/sdk/common_netadr.js #############################################
+  /*
+  Copyright (C) 1997-2001 Id Software, Inc.
+
+  This program is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License
+  as published by the Free Software Foundation; either version 2
+  of the License, or (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  See the GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+  */
+
   // Generated from the structs of common/netadr.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct netadr_t (common/netadr.h)
@@ -12495,6 +12876,25 @@
   }
 
   //### shared/sdk/common_pmove.js ##############################################
+  /*
+  Copyright (C) 1996-1997 Id Software, Inc.
+
+  This program is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License
+  as published by the Free Software Foundation; either version 2
+  of the License, or (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  See the GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+  */
+
   // Generated from the structs of common/pmove.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct pmplane_t (common/pmove.h)
@@ -12516,6 +12916,21 @@
   }
 
   //### shared/sdk/common_port.js ###############################################
+  /*
+  port.h -- Portability Layer for Windows types
+  Copyright (C) 2015 Alibek Omarov
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/port.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct POINT (common/port.h)
@@ -12539,6 +12954,26 @@
   var OS_LIB_EXT = "so"
 
   //### shared/sdk/common_q_client.js ###########################################
+  /*
+  Copyright (C) 1997-2001 Id Software, Inc.
+
+  This program is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License
+  as published by the Free Software Foundation; either version 2
+  of the License, or (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  See the GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+  */
+
   // Generated from the structs of common/q_client.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct usercmd_t (common/q_client.h)
@@ -12596,6 +13031,21 @@
   }
 
   //### shared/sdk/common_r_efx.js ##############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/r_efx.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct TEMPENTITY (common/r_efx.h)
@@ -12889,6 +13339,21 @@
   }
 
   //### shared/sdk/common_r_studioint.js ########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/r_studioint.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct engine_studio_api_t (common/r_studioint.h)
@@ -13089,6 +13554,21 @@
   }
 
   //### shared/sdk/common_ref_params.js #########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/ref_params.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct ref_params_t (common/ref_params.h)
@@ -13319,6 +13799,21 @@
   }
 
   //### shared/sdk/common_render_api.js #########################################
+  /*
+  render_api.h - Xash3D extension for client interface
+  Copyright (C) 2011 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/render_api.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct modelstate_t (common/render_api.h)
@@ -13647,6 +14142,21 @@
   }
 
   //### shared/sdk/common_screenfade.js #########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/screenfade.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct screenfade_t (common/screenfade.h)
@@ -13685,6 +14195,36 @@
   }
 
   //### shared/sdk/common_sound_api.js ##########################################
+  /*
+  sound_api.h - Xash3D extension for client sound interface
+  Copyright (C) 2026 Xash3D FWGS Developers
+
+  This is free and unencumbered software released into the public domain.
+
+  Anyone is free to copy, modify, publish, use, compile, sell, or
+  distribute this software, either in source code form or as a compiled
+  binary, for any purpose, commercial or non-commercial, and by any
+  means.
+
+  In jurisdictions that recognize copyright laws, the author or authors
+  of this software dedicate any and all copyright interest in the
+  software to the public domain. We make this dedication for the benefit
+  of the public at large and to the detriment of our heirs and
+  successors. We intend this dedication to be an overt act of
+  relinquishment in perpetuity of all present and future rights to this
+  software under copyright law.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+  OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+  OTHER DEALINGS IN THE SOFTWARE.
+
+  For more information, please refer to <http://unlicense.org/>
+  */
+
   // Generated from the structs of common/sound_api.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct portable_samplepair_t (common/sound_api.h)
@@ -14053,6 +14593,21 @@
   }
 
   //### shared/sdk/common_studio_event.js #######################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/studio_event.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct mstudioevent_t (common/studio_event.h)
@@ -14076,6 +14631,21 @@
   }
 
   //### shared/sdk/common_triangleapi.js ########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/triangleapi.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct triangleapi_t (common/triangleapi.h)
@@ -14147,6 +14717,21 @@
   }
 
   //### shared/sdk/common_wadfile.js ############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/wadfile.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct lmp_t (common/wadfile.h)
@@ -14233,6 +14818,21 @@
   }
 
   //### shared/sdk/common_weaponinfo.js #########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of common/weaponinfo.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct weapon_data_t (common/weaponinfo.h)
@@ -14310,6 +14910,21 @@
   }
 
   //### shared/sdk/common_wrect.js ##############################################
+  /*
+  wrect.h - rectangle definition
+  Copyright (C) 2010 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of common/wrect.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct wrect_t (common/wrect.h)
@@ -14746,6 +15361,21 @@
   }
 
   //### shared/sdk/engine_cdll_exp.js ###########################################
+  /*
+  cdll_exp.h - exports for client
+  Copyright (C) 2013 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of engine/cdll_exp.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct cldll_func_t (engine/cdll_exp.h)
@@ -14901,6 +15531,21 @@
   }
 
   //### shared/sdk/engine_cdll_int.js ###########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/cdll_int.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct cmdalias_t (engine/cdll_int.h)
@@ -15506,6 +16151,21 @@
   }
 
   //### shared/sdk/engine_custom.js #############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/custom.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct _resourceinfo_t (engine/custom.h)
@@ -15613,6 +16273,21 @@
   }
 
   //### shared/sdk/engine_edict.js ##############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/edict.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct edict_t (engine/edict.h)
@@ -15656,6 +16331,21 @@
   }
 
   //### shared/sdk/engine_eiface.js #############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/eiface.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct TraceResult (engine/eiface.h)
@@ -16577,6 +17267,21 @@
   }
 
   //### shared/sdk/engine_menu_int.js ###########################################
+  /*
+  menu_int.h - interface between engine and menu
+  Copyright (C) 2010 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of engine/menu_int.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct ui_globalvars_t (engine/menu_int.h)
@@ -17044,6 +17749,36 @@
   }
 
   //### shared/sdk/engine_mobility_int.js #######################################
+  /*
+  mobility_int.h - interface between engine and client for mobile platforms
+  Copyright (C) 2015 a1batross
+
+  This is free and unencumbered software released into the public domain.
+
+  Anyone is free to copy, modify, publish, use, compile, sell, or
+  distribute this software, either in source code form or as a compiled
+  binary, for any purpose, commercial or non-commercial, and by any
+  means.
+
+  In jurisdictions that recognize copyright laws, the author or authors
+  of this software dedicate any and all copyright interest in the
+  software to the public domain. We make this dedication for the benefit
+  of the public at large and to the detriment of our heirs and
+  successors. We intend this dedication to be an overt act of
+  relinquishment in perpetuity of all present and future rights to this
+  software under copyright law.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+  OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+  OTHER DEALINGS IN THE SOFTWARE.
+
+  For more information, please refer to <http://unlicense.org/>
+  */
+
   // Generated from the structs of engine/mobility_int.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct mobile_engfuncs_t (engine/mobility_int.h)
@@ -17097,6 +17832,21 @@
   }
 
   //### shared/sdk/engine_physint.js ############################################
+  /*
+  physint.h - Server Physics Interface
+  Copyright (C) 2011 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of engine/physint.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct areanode_t (engine/physint.h)
@@ -17313,6 +18063,21 @@
   }
 
   //### shared/sdk/engine_progdefs.js ###########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/progdefs.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct globalvars_t (engine/progdefs.h)
@@ -17910,6 +18675,21 @@
   }
 
   //### shared/sdk/engine_ref_api.js ############################################
+  /*
+  ref_api.h - Xash3D render dll API
+  Copyright (C) 2019 a1batross
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of engine/ref_api.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct sortedface_t (engine/ref_api.h)
@@ -18631,6 +19411,21 @@
   }
 
   //### shared/sdk/engine_shake.js ##############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/shake.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct ScreenShake (engine/shake.h)
@@ -18680,6 +19475,21 @@
   }
 
   //### shared/sdk/engine_sprite.js #############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/sprite.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct dsprite_t (engine/sprite.h)
@@ -18697,6 +19507,21 @@
   }
 
   //### shared/sdk/engine_studio.js #############################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of engine/studio.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct studiohdr_t (engine/studio.h)
@@ -19891,6 +20716,24 @@
   }
 
   //### shared/sdk/filesystem_filesystem.js #####################################
+  /*
+  filesystem.h - engine FS
+  Copyright (C) 2003-2006 Mathieu Olivier
+  Copyright (C) 2000-2007 DarkPlaces contributors
+  Copyright (C) 2007 Uncle Mike
+  Copyright (C) 2015-2023 Xash3D FWGS contributors
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from filesystem/filesystem.h (xash3d-fwgs): the interface between
   // the engine and the filesystem library, used by both modules. See PORTING.md,
   // "Structs".
@@ -20341,6 +21184,30 @@
   }
 
   //### shared/sdk/game_common.js ###############################################
+  // The headers these come from carry these notices. Those of the Half-Life SDK
+  // (common/const.h (xash3d-fwgs), common/in_buttons.h (cs16-client),
+  // engine/customentity.h (xash3d-fwgs)) carry this notice:
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+  // The others are:
+  // - of Valve, with no license text of their own:
+  //   common/hltv.h (cs16-client): Copyright (c) 1996-2002, Valve LLC, All rights
+  //     reserved.
+  // - under the GNU General Public License, version 3 or later (see LICENSE.TXT):
+  //   common/com_model.h (xash3d-fwgs): Copyright (C) 2010 Uncle Mike.
+
   // JS only: constants of the game SDK headers (the common/ and engine/
   // copies of cs16-client and ReGameDLL_CS) that xash3d-fwgs's own headers
   // lack, used by more than one module. Values copied from those headers.
@@ -20466,6 +21333,33 @@
   var FTENT_BODYGRAVITY = 0x00200000
 
   //### shared/sdk/macros.js ####################################################
+  // The headers of xash3d-fwgs these come from carry these notices. Those of the
+  // Half-Life SDK (engine/customentity.h, engine/eiface.h) carry this notice:
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+  // The others are:
+  // - under the GNU General Public License, version 3 or later (see LICENSE.TXT):
+  //   common/bspfile.h: Copyright (C) 2010 Uncle Mike.
+  //   common/com_image.h: Copyright (C) 2007 Uncle Mike.
+  //   engine/physint.h: Copyright (C) 2011 Uncle Mike.
+  // - under the GNU General Public License, version 2 or later (see LICENSE.TXT):
+  //   common/cvardef.h: Copyright (C) 1997-2001 Id Software, Inc.; Copyright (C)
+  //     2024 Alibek Omarov.
+  // - with no notice of their own, from xash3d-fwgs (see LICENSE.TXT):
+  //   common/xash3d_types.h.
+
   // The function-like macros of the shared headers of xash3d-fwgs (common/,
   // engine/*.h), as functions. The macros of public/xash3d_mathlib.h are in
   // public/xash3d_mathlib.js. See PORTING.md.
@@ -20702,6 +21596,21 @@
   }
 
   //### shared/sdk/pm_shared_pm_defs.js #########################################
+  /***
+   *
+   *   Copyright (c) 1996-2002, Valve LLC. All rights reserved.
+   *
+   *   This product contains software technology licensed from Id
+   *   Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+   *   All Rights Reserved.
+   *
+   *   Use, distribution, and modification of this source code and/or resulting
+   *   object code is restricted to non-commercial enhancements to products from
+   *   Valve LLC.  All other use, distribution, or modification is prohibited
+   *   without written permission from Valve LLC.
+   *
+   ****/
+
   // Generated from the structs of pm_shared/pm_defs.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct physent_t (pm_shared/pm_defs.h)
@@ -21221,6 +22130,21 @@
   }
 
   //### shared/sdk/public_xash3d_mathlib.js #####################################
+  /*
+  xash3d_mathlib.h - base math functions
+  Copyright (C) 2007 Uncle Mike
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  */
+
   // Generated from the structs of public/xash3d_mathlib.h (xash3d-fwgs). See PORTING.md, "Structs".
 
   // struct mplane_t (public/xash3d_mathlib.h)
@@ -158518,6 +159442,34 @@
     Q_declareClass(DLL_CLASSES, CPlayerBitVec, CBitVec)
 
     //### server/game_shared/counter.h.js #########################################
+    /*
+     *
+     *   This program is free software; you can redistribute it and/or modify it
+     *   under the terms of the GNU General Public License as published by the
+     *   Free Software Foundation; either version 2 of the License, or (at
+     *   your option) any later version.
+     *
+     *   This program is distributed in the hope that it will be useful, but
+     *   WITHOUT ANY WARRANTY; without even the implied warranty of
+     *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+     *   General Public License for more details.
+     *
+     *   You should have received a copy of the GNU General Public License
+     *   along with this program; if not, write to the Free Software Foundation,
+     *   Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+     *
+     *   In addition, as a special exception, the author gives permission to
+     *   link the code of this program with the Half-Life Game Engine ("HL
+     *   Engine") and Modified Game Libraries ("MODs") developed by Valve,
+     *   L.L.C ("Valve").  You must obey the GNU General Public License in all
+     *   respects for all of the code used other than the HL Engine and MODs
+     *   from Valve.  If you modify this file, you may extend this exception
+     *   to your version of the file, but you are not obligated to do so.  If
+     *   you do not wish to do so, delete this exception statement from your
+     *   version.
+     *
+     */
+
     // game_shared/counter.h
 
     // JS: the system headers of the C file (sys/time.h...) are not needed: the

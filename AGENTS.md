@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-25.
+Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-26.
 
 ## What this is
 
@@ -98,6 +98,15 @@ Then the user asked three times for 10 agents to check the fixes (2026-12-24 and
 
 See `PORTING.md`, "Changes in behaviour", and "Known limitations" for what the agents found and was left as it is.
 
+Licenses (2026-12-26): the user asked about "a conflict with Valve's license" in the repository. `CounterStrike.js` joins in one program code under the GPL (xash3d-fwgs and mainui_cpp, version 3 or later; cs16-client, version 2 or later) and the code of the Half-Life 1 SDK, whose notice allows only non-commercial use with Valve's games ("All other use, distribution, or modification is prohibited without written permission from Valve LLC"). The GPL allows no further restrictions on the work as a whole, so the two cannot both be met in one file; in the C projects the engine and the game libraries are separate programs. Offered four ways (correct the notices; the client in a file of its own, as the DLLs; rewrite the parts of Valve; ask FWGS for an exception), the user chose to correct the notices:
+
+- 53 sections got back the notice of their C file: the sections of `shared/sdk/` generated from the headers of xash3d-fwgs (27 with Valve's notice, the others GPL or public domain), the ones made from several headers (`defs.js`, `enums.js`, `macros.js`, `game_common.js`, which list their headers by notice), and `server/game_shared/counter.h.js`. The other sections had kept theirs (checked file by file against the five repositories).
+- The header of `CounterStrike.js`, the notice of `CounterStrike.min.js` (`NOTICE` in `tools/minify.js`) and `LICENSE-OTHERS.TXT` say that the file is a combined work, which parts are under which license, that Valve's terms are not compatible with the GPL, and that the file may only be given free of charge, for non-commercial use, with no game data.
+- `LICENSE-OTHERS.TXT` has the notice of the SDK files and the text of Valve's own `LICENSE` (https://github.com/ValveSoftware/halflife): the copy of cs16-client had "?" for its quotes and named the Source engine. Also a note that the files of ReGameDLL_CS still carry its earlier GPL notice (it moved to the MIT license in July 2025).
+- The code did not change: the minified file is the same, byte for byte, but for its first line.
+
+The conflict itself stays (see "Known limitations").
+
 ## The user
 
 - Writes in Spanish (rioplatense); answer in Spanish, plain and short. Gets angry when something does not work ("IT DOES NOT SHOW A DAMN THING!!!!" when the page showed nothing): then answer short and direct, fix it, and show that it works. Everything in the project is in English: code, comments, `PORTING.md`, this file. The quotes of the user in this file are translated from Spanish.
@@ -115,7 +124,7 @@ See `PORTING.md`, "Changes in behaviour", and "Known limitations" for what the a
 ## Files of the user that are read only
 
 - `~/Downloads/Counter Strike.zip`: the game data for the tests (160 MB, 1,217 entries, `valve/` and `cstrike/` at its root; `cstrike` has 25 maps, their `.nav` files and `BotProfile.db`): the output of `Cleaner.htm` from `valve.zip`, plus the user's own `cstrike/autoexec.cfg` (the port's settings and his name, 2026-12-23). Read only: never copy it into the project, never change it unless the user asks. The user deleted `valve.zip` (283 MB, 5423 files) on 2026-12-22; it is named in this file where it was used. `tools/chrome.js` still defaults to `~/Downloads/valve.zip`: give it `--zip`. The digests of the deterministic run in this file and in `PORTING.md` were taken on the zip without that `autoexec.cfg`; compare two versions of the code on the same zip.
-- The C sources: `~/Downloads/GitHub/xash3d-fwgs`, `~/Downloads/GitHub/cs16-client` (with its submodules). Read them, never write to them. They were cloned again on 2026-12-24, at the user's request, at the commits that were ported: xash3d-fwgs at 0e95b21f (the last commit before 2026-12-21), cs16-client at 95d69f0 with ReGameDLL_CS 2959452, mainui_cpp 6d1691e and miniutl 261460a (yapb not fetched). The second copy of ReGameDLL_CS that was in `~/Downloads/GitHub` is gone (it was not used: the submodule is the one ported).
+- The C sources: `~/Downloads/GitHub/xash3d-fwgs`, `~/Downloads/GitHub/cs16-client` (with its submodules). Read them, never write to them. They were cloned again on 2026-12-24, at the user's request, at the commits that were ported: xash3d-fwgs at 0e95b21f (the last commit before 2026-12-21), cs16-client at 95d69f0 with ReGameDLL_CS 2959452, mainui_cpp 6d1691e and miniutl 261460a (yapb not fetched). The second copy of ReGameDLL_CS that was in `~/Downloads/GitHub` is gone (it was not used: the submodule is the one ported). The user deleted them again, and on 2026-12-26 asked to clone them again, at the same commits, to check the licenses.
 - `~/Downloads/GitHub/DoomJS`: the user's Doom port, the model of this one (its `AGENTS.md` and `PORTING.md`); its `tools/` has the originals of `prettier.js`, `eslint.js` and `es5only.js`. Read only: never run Prettier `fix` or anything that writes there.
 - `~/emsdk`: never touch it.
 - Never download game data.
@@ -131,7 +140,7 @@ README.md           the user's
 PORTING.md          how C and C++ are translated, the interfaces, the changes in behaviour
 AGENTS.md           this file
 LICENSE.TXT         GPL v3, the license of xash3d-fwgs (version 3 or later)
-LICENSE-OTHERS.TXT  the licenses of cs16-client (with the Half-Life SDK), ReGameDLL_CS and miniutl
+LICENSE-OTHERS.TXT  what the combined work allows; the licenses of cs16-client (with Valve's notice and license of the Half-Life SDK), ReGameDLL_CS and miniutl
 tools/check.js      ES5 and style checks of CounterStrike.js and the page (needs acorn)
 tools/chrome.js     runs the port in headless Chrome (debug copy, test page, steps, screenshots; --es5)
 tools/es5only.js    removes from a page everything ES5 does not have (chrome.js --es5)
@@ -143,7 +152,7 @@ tools/package.json  acorn, for check.js; the version of Terser, for minify.js
 
 `tools/prettier.js`, `tools/eslint.js` and `tools/es5only.js` were copied unchanged from `~/Downloads/GitHub/DoomJS/tools/` at the user's request (2026-12-22). The first two are the user's own scripts: never change them; their settings (`prettierConfig`, `lintConfig`) are the user's.
 
-Since the commit "Load a minified build of the port" (2026-12-22) the page loads `CounterStrike.min.js`, a minified copy of `CounterStrike.js`. The user made the first ones; since 2026-12-23 `node tools/minify.js` makes it (the user asked for a minifier in `tools/`, with `package.json`, whose output runs as well as the normal file). `CounterStrike.js` is still the source: every change goes there, and `node tools/minify.js` must be run after it, or the page runs the old code. Do not change `CounterStrike.min.js` by hand. Since 2026-12-25, at the user's request, `tools/minify.js` puts the license notice (`NOTICE`) before the code, since Terser takes out the comments.
+Since the commit "Load a minified build of the port" (2026-12-22) the page loads `CounterStrike.min.js`, a minified copy of `CounterStrike.js`. The user made the first ones; since 2026-12-23 `node tools/minify.js` makes it (the user asked for a minifier in `tools/`, with `package.json`, whose output runs as well as the normal file). `CounterStrike.js` is still the source: every change goes there, and `node tools/minify.js` must be run after it, or the page runs the old code. Do not change `CounterStrike.min.js` by hand. Since 2026-12-25, at the user's request, `tools/minify.js` puts the license notice (`NOTICE`) before the code, since Terser takes out the comments; since 2026-12-26 it says that the file is a combined work, with parts of the Half-Life SDK under Valve's license (see "Licenses" at the top).
 
 `tools/minify.js` runs Terser, at the version of `tools/package.json` (`devDependencies`, 5.36.0), through npx: npx keeps it in its own cache (`~/.npm/_npx`), so the project gets no `node_modules` folder, which `tools/prettier.js` and `tools/eslint.js` would read (they read every file under the folder they run in; checked). Do not run `npm install` in `tools/` for it. Its options: `--compress reduce_funcs=false --mangle --format ascii_only=true,wrap_func_args=false`. With Terser's default compression (the user's earlier file), functions called from one place are inlined as function expressions, which make a closure at each call (the studio code, every frame): about 18 MB more garbage a second in a match, and about 60 MB more of the tab while playing; and the `\u` escapes became characters above U+00FF, which made Chrome keep the 3.9 MB of text as two-byte (7.4 MB). Measured in the real page against `CounterStrike.js`: the same frames and the one violation, 8 MB less at the menu (the shorter text), and the same packets and console in the deterministic run. The tools read `CounterStrike.js` itself (`check.js`, `chrome.js`). To try a change in the real page before the user makes the minified file again, copy `CounterStrike.htm` to the scratchpad with `CounterStrike.js` next to it, its script tag pointing to `CounterStrike.js`.
 
@@ -350,6 +359,7 @@ How `Cleaner.htm` and its list were checked (2026-12-22), and how to check them 
 - DDS, KTX2, Ogg Vorbis and Opus files are not loaded; QBSP2 maps, sequence groups above 0, bone weights and chrome textures were never exercised (no test data).
 - Found by the agents of the two bugs (2026-12-24) and left as C has them: with attack held through the end of a reload the client sometimes predicts two shots; in one run CT bots began a defuse and gave it up 8 times of 9 (`mp_freezetime 1`); after a defuse the radio's "Bomb has been defused" cuts "Counter-Terrorists win" at its start.
 - Edge cases ported as C has them: `msprite_t.radius` read as an int (huge), `func_tank` spread index off by one, a division by zero in `trigger_changelevel` gives 0 where C traps.
+- The licenses: `CounterStrike.js` is one program with code under the GPL and code of the Half-Life 1 SDK under Valve's terms (free, non-commercial use with Valve's games), which the GPL does not allow to add. The notices say so (see "Licenses" at the top); the conflict itself would need the client in a file of its own, a rewrite of the parts of Valve, or an exception from the authors of xash3d-fwgs.
 - Chrome prints one "[Violation] 'requestAnimationFrame' handler took ~125ms" at each map load. It is ReGameDLL's `CWorld::Precache`, one call into the game library, and the user chose to leave it (2026-12-22, see "Long tasks" at the top).
 - These still run in one task, as in C, and were not measured: a changelevel (`mp_timelimit`) and a load game.
 - A map load with no menu, console or intermission before it (a `map` or `changelevel` bound to a key) takes about 100 ms more than before, with a task of about 165 ms: the cache of inflated files is dropped while the game plays (see "The file system").
