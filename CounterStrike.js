@@ -108271,6 +108271,7 @@
       var flSpeed
       var velocity, perp, cross, lateral, tmp
       var normal
+      var push
 
       if (pmove.movetype === MOVETYPE_NOCLIP) {
         return
@@ -108373,6 +108374,34 @@
                 trace.plane.normal,
                 pmove.velocity
               )
+            } else if (pmove.onground === 0 && normal > 0) {
+              // JS: standing on the world (pmove.onground 0, set by
+              // PM_CategorizePosition) while the point under the middle of
+              // the feet is open, the player moves away from the ladder at
+              // the speed it asks for, as slow as when ducked, so that it
+              // slides off the ledge and stays on the ladder. The bots that
+              // crawl out of the roof vent of cs_assault catch the ladder of
+              // the shaft with their hull on a ledge beside it, where a move
+              // down hits the ledge and nothing moved them away from it: they
+              // could not go down. On another player or a brush entity the
+              // player stays as in C, and the slow push keeps a standing
+              // player within the reach of the ladder.
+              push = normal
+              if (!(pmove.flags & FL_DUCKING)) {
+                push = push * PLAYER_DUCKING_MULTIPLIER
+              }
+              // JS: only while the middle of the player is in front of the
+              // face of the ladder: beside its edge, with the ledge along the
+              // face, the push would only take the player out of its reach.
+              VectorSubtract(pmove.origin, ladderCenter, tmp)
+              if (
+                Math.abs(DotProduct(tmp, perp)) <=
+                0.5 *
+                  (Math.abs(perp[0]) * (modelmaxs[0] - modelmins[0]) +
+                    Math.abs(perp[1]) * (modelmaxs[1] - modelmins[1]))
+              ) {
+                VectorMA(pmove.velocity, push, trace.plane.normal, pmove.velocity)
+              }
             }
           } else {
             VectorClear(pmove.velocity)
@@ -151656,6 +151685,7 @@
       var lateral
       var tmp
       var normal
+      var push
 
       if (pmove.movetype === MOVETYPE_NOCLIP) {
         return
@@ -151764,6 +151794,38 @@
                 trace.plane.normal,
                 pmove.velocity
               )
+            } else if (pmove.onground === 0 && normal > 0) {
+              // JS: standing on the world (pmove.onground 0, set by
+              // PM_CategorizePosition) while the point under the middle of
+              // the feet is open, the player moves away from the ladder at
+              // the speed it asks for, as slow as when ducked, so that it
+              // slides off the ledge and stays on the ladder. The bots that
+              // crawl out of the roof vent of cs_assault catch the ladder of
+              // the shaft with their hull on a ledge beside it, where a move
+              // down hits the ledge and nothing moved them away from it: they
+              // could not go down. On another player or a brush entity the
+              // player stays as in C, and the slow push keeps a standing
+              // player within the reach of the ladder.
+              push = normal
+              if (!(pmove.flags & FL_DUCKING)) {
+                if (pmoveplayer.m_flDuckSpeedMultiplier > 0.0) {
+                  push = push * pmoveplayer.m_flDuckSpeedMultiplier
+                } else {
+                  push = push * PLAYER_DUCKING_MULTIPLIER
+                }
+              }
+              // JS: only while the middle of the player is in front of the
+              // face of the ladder: beside its edge, with the ledge along the
+              // face, the push would only take the player out of its reach.
+              VectorSubtract(pmove.origin, ladderCenter, tmp)
+              if (
+                Math.abs(DotProduct(tmp, perp)) <=
+                0.5 *
+                  (Math.abs(perp[0]) * (modelmaxs[0] - modelmins[0]) +
+                    Math.abs(perp[1]) * (modelmaxs[1] - modelmins[1]))
+              ) {
+                VectorMA(pmove.velocity, push, trace.plane.normal, pmove.velocity)
+              }
             }
           } else {
             VectorClear(pmove.velocity)
