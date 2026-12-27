@@ -182571,7 +182571,17 @@
             ) {
               this.SetAnimation(PLAYER_WALK)
             }
-          } else if (this.pev.gaitsequence !== ACT_FLY) {
+          } else if (
+            this.pev.gaitsequence !== ACT_FLY ||
+            !(this.pev.flags & FL_DUCKING)
+          ) {
+            // JS: C tests only the gait, a sequence number, against ACT_FLY,
+            // an activity (5). Sequence 5 of the player models is the crouch
+            // run: a player who stopped while crouched kept that gait, and
+            // still kept it once standing (a respawn clears FL_DUCKING: one
+            // who ducked in a jump at the end of the round), drawn with
+            // crouched legs under a standing body, 18 units in the air. A
+            // still player who is not ducking now gets the idle animation.
             this.SetAnimation(PLAYER_IDLE)
           }
         }
@@ -327645,6 +327655,85 @@
 
     /*
     =================
+    CL_WebObserverLerp
+
+    JS only: the eye of an observer in the eyes of a player, interpolated as
+    the model of that player is
+    =================
+    */
+    // JS: an observer in the eyes of a player (iuser1 OBS_IN_EYE of the game
+    // library, iuser2 the player) gets the origin and the view height of that
+    // player in each packet (ReGameDLL's SetupVisibility and
+    // UpdateClientData). It has no movement of its own (MOVETYPE_NONE), so C's
+    // prediction keeps the last ones received, and the In Eye view starts from
+    // them. A bot moves on the server once every 3 frames (every 50 ms at 60
+    // frames a second): the In Eye view jumped about 12 units 20 times a
+    // second, while the model of the player and the chase camera, interpolated
+    // cl_interp seconds back between the times the player moved (animtime,
+    // CL_PureOrigin), moved smoothly. So here the eye is interpolated in the
+    // same way, from the frames received: the origin and the view height
+    // together, so that the eye stays where it is when the player ducks (both
+    // change at once).
+    var CL_WEB_OBS_IN_EYE = 4 // OBS_IN_EYE of the game library
+
+    function CL_WebObserverLerp() {
+      var to = cl.frames[cl.parsecountmod]
+      var from
+      var target = to.clientdata.iuser2
+      var t = cl.time - cl_interp.value
+      var t0
+      var t1
+      var frac
+      var i
+
+      if (
+        !to.valid ||
+        to.clientdata.iuser1 !== CL_WEB_OBS_IN_EYE ||
+        target < 1 ||
+        target > cl.maxclients ||
+        cl_nointerp.value > 0
+      ) {
+        return
+      }
+
+      t1 = CL_FramePlayerState(to, target - 1).animtime
+      for (i = 1; i < CL_UPDATE_MASK() && t1 >= t; i++) {
+        from = cl.frames[(cl.parsecount - i) & CL_UPDATE_MASK()]
+        t0 = CL_FramePlayerState(from, target - 1).animtime
+        if (
+          !from.valid ||
+          from.clientdata.iuser1 !== CL_WEB_OBS_IN_EYE ||
+          from.clientdata.iuser2 !== target ||
+          t0 > t1 ||
+          t0 === 0.0
+        ) {
+          break
+        }
+        if (t0 < t) {
+          // the player moved at t0, then at t1: where it was at t
+          frac = t1 > t0 ? (t - t0) / (t1 - t0) : 1.0
+          VectorLerp(from.clientdata.origin, frac, to.clientdata.origin, cl.simorg)
+          VectorLerp(
+            from.clientdata.view_ofs,
+            frac,
+            to.clientdata.view_ofs,
+            cl.viewheight
+          )
+          return
+        }
+        if (t0 < t1) {
+          to = from
+          t1 = t0
+        }
+      }
+
+      // the player did not move since t, or the frames do not go back to it
+      VectorCopy(to.clientdata.origin, cl.simorg)
+      VectorCopy(to.clientdata.view_ofs, cl.viewheight)
+    }
+
+    /*
+    =================
     CL_PredictMovement
 
     Sets cl.predicted.origin and cl.predicted.angles
@@ -327791,6 +327880,7 @@
         }
         cl.local.repredicting = false
         cl.local.moving = false
+        CL_WebObserverLerp() // JS only, see there
         return
       }
 
@@ -327884,6 +327974,7 @@
 
       VectorCopy(cl.simorg, cl.local.lastorigin)
       cl.local.repredicting = false
+      CL_WebObserverLerp() // JS only, see there
     }
 
     //### engine/client/dll_int/cl_render.js ######################################
